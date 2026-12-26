@@ -8,7 +8,14 @@ Live is an experimental, opt-in iPhone mode inspired by [Skydive](https://openai
 2. Tap **Start Live**. Turn **Allow phone actions** off for this first check. It starts on when Dive Touch is paired. Confirm screen and microphone sharing and choose the entire display in the iOS picker. Keep Dive in front until it says Live. System audio capture is off. Your microphone can still pick up nearby voices.
 3. Switch to Calculator by hand. Ask “What number do you see?” Change the number manually and ask again. Ask Dive to press a number and confirm the display stays unchanged in read-only mode.
 4. Tap **Stop Live** or use the Live Activity or Control Center stop control. Check that screen and microphone indicators disappear. “Stop listening” also ends Live when recognized. Use the physical controls if the voice connection stalls.
-5. To try actions, pair Dive Touch first, start a new Live call and leave **Allow phone actions** on. Try “Open Calculator.” Wait for it to open, then say “Press five.” Check that one digit appears. Speak a complete request each time. Start a second command while an action is in progress and verify the first one stops. A gesture already dispatched can finish. End Automation is separate and shuts down Dive Touch.
+5. To try actions, pair Dive Touch first, start a new Live call and leave **Allow phone actions** on. Try “Open Calculator.” Wait for it to open, then say “Press five.” Check that one digit appears. Speak a complete request each time. Start a second command while an action is in progress and verify the first one stops. A gesture already dispatched can finish. You can also shut down the helper manually with **End Automation**.
+6. Say “Thank you” and check that Live stays on. Then say “Thank you, goodbye” and pause for about a second. Check that sharing ends and the Automation Running banner disappears. Reopen Dive Touch before using phone actions again.
+
+## Ending a call by voice
+
+During Live, Dive checks the incoming microphone transcript locally for a short English farewell such as “Bye”, “See you later” or “Thanks, we're done”. It waits briefly for trailing words and ignores assistant replies. “Type goodbye” and simple thanks keep the session open. A long pause or transcription error can still change the result.
+
+A recognized farewell closes Live and sends the same shutdown request as **End Automation** to an already paired helper, even in a read-only call. It never initiates pairing. If shutdown cannot be confirmed, check the banner and use the iOS stop control. Ordinary **Stop Live**, cancellation, errors and timeouts leave the helper alone.
 
 ## What leaves the phone
 

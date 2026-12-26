@@ -94,6 +94,62 @@ struct LiveEvent: Decodable {
     let delegation: Delegation?
 }
 
+/// Only a user farewell shuts down the paired helper. A normal stop leaves it ready.
+enum LiveEnd: Equatable {
+    case stopped, goodbye, timeLimit, failed(LiveFailure)
+
+    func endsAutomation(paired: Bool) -> Bool { self == .goodbye && paired }
+
+    var failure: LiveFailure? {
+        if case let .failed(reason) = self { return reason }
+        return nil
+    }
+
+    var message: String {
+        self == .timeLimit ? "Live ended at the ten-minute limit." : failure?.localizedDescription ?? ""
+    }
+}
+
+private enum Farewell {
+    // Match a whole utterance. A suffix match would also close on "type goodbye".
+    // Keep gratitude and conversational fillers outside the required farewell.
+    private static let phrases = [
+        "goodbye", "good bye", "bye bye", "bye", "see you later", "see you soon",
+        "see you tomorrow", "see you next time", "see you", "see ya later", "see ya",
+        "talk to you later", "talk to you soon", "catch you later", "take care",
+        "good night", "goodnight", "have a good day", "have a nice day", "have a great day",
+        "have a good night", "were done", "were all done", "im done", "thats all for now",
+        "thats it for now", "thats it for today", "thats all for today", "thatll be all",
+        "thats all", "that is all", "gotta go", "ive got to go"
+    ]
+    private static let courtesy = [
+        "ok", "okay", "alright", "all right", "great", "perfect", "well", "cool", "hey",
+        "dive", "thanks a lot", "thanks so much", "thanks for your help", "thanks",
+        "thank you so much", "thank you very much", "thank you for your help", "thank you",
+        "thats it", "and"
+    ]
+
+    static func matches(_ speech: String) -> Bool {
+        guard speech.utf8.count <= 240 else { return false }
+        let text = speech.lowercased().filter { $0 != "'" && $0 != "’" }
+            .split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+        // A trailing space makes each prefix end on a word boundary.
+        var rest = (text + " ")[...]
+        var found = false
+        while !rest.isEmpty {
+            if let phrase = phrases.first(where: { rest.hasPrefix($0 + " ") }) {
+                found = true
+                rest.removeFirst(phrase.count + 1)
+            } else if let filler = courtesy.first(where: { rest.hasPrefix($0 + " ") }) {
+                rest.removeFirst(filler.count + 1)
+            } else {
+                return found && (rest == "for now " || rest == "now ")
+            }
+        }
+        return found
+    }
+}
+
 /// Live sends fragments and a separate, text-free delegation. Only a nearby
 /// microphone turn may supply an instruction. Never use model output as input.
 struct LiveTurns {
@@ -108,6 +164,13 @@ struct LiveTurns {
     private(set) var output = ""
     private(set) var previousReply = ""
     private var lastOutput = -Double.infinity
+    private var farewell = false
+
+    /// A transcript delta can end in the middle of "bye ... is the word to type".
+    /// Reserve the turn during the pause so a delegation cannot consume it first.
+    func goodbyeReady(now: TimeInterval) -> Bool {
+        farewell && now - lastInput >= 0.85
+    }
 
     mutating func append(_ event: LiveEvent, now: TimeInterval) {
         guard let delta = event.delta, !delta.isEmpty else { return }
@@ -127,6 +190,7 @@ struct LiveTurns {
                 previousReply = lastOutput > lastInput && now - lastOutput <= 45 ? output : ""
             }
             input += delta
+            farewell = Farewell.matches(input)
             end = finish
             lastInput = now
         }
@@ -145,6 +209,7 @@ struct LiveTurns {
     mutating func discardPendingSpeech() {
         previousReply = ""
         input = ""
+        farewell = false
         if pending != nil { invalidated = true }
     }
 
@@ -157,7 +222,7 @@ struct LiveTurns {
     private func matches(_ item: Pending, now: TimeInterval) -> Bool {
         !invalidated && now - item.received < 4 && now - lastInput < 3.5 &&
             abs(item.offset - end) <= 3000 && end <= item.offset + 750 &&
-            !stopRequested && !input.isEmpty && input.count <= 1500
+            !farewell && !stopRequested && !input.isEmpty && input.count <= 1500
     }
 
     /// A tentative match permits only local reads. The final request must
@@ -170,7 +235,7 @@ struct LiveTurns {
     /// Wait briefly for trailing fragments, then consume exactly once. An empty
     /// result tells the speaker to ask again instead of acting on stale context.
     mutating func take(now: TimeInterval) -> Request? {
-        guard let pending else { return nil }
+        guard let pending, !farewell else { return nil }
         // Count silence that elapsed before the delegation arrived. Retain
         // the longer guard if transcription is behind the audio offset.
         let lagging = end < pending.offset - 250

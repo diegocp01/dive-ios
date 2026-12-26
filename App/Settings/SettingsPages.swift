@@ -20,6 +20,8 @@ struct LiveInformation: View {
                             text: "OpenAI receives live video of your display and your microphone. Dive asks before every call.")
                 Explanation(symbol: "hand.tap", title: "Actions are optional",
                             text: "They start on when Dive Touch is paired. Turn them off before a call to only ask questions.")
+                Explanation(symbol: "hand.wave", title: "Say goodbye",
+                            text: "“Thank you, goodbye” ends Live and stops paired Dive Touch. “Thank you” keeps the call open. Say “Stop Live” to leave the helper running.")
                 Explanation(symbol: "timer", title: "Ten minutes per call", text: "Live then ends and stops sharing. It never starts on its own.")
             }
             Section {

@@ -119,6 +119,69 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(turns.take(now: 2)?.text, "")
     }
 
+    private func speech(_ text: String, start: Int = 800, end: Int = 1800) -> LiveEvent {
+        LiveEvent(type: "session.input_transcript.delta", delta: text, start_ms: start, end_ms: end,
+                  offset_ms: nil, delegation: nil)
+    }
+
+    func testNaturalFarewellsWaitForTheWholeTurn() {
+        for phrase in ["Thank you, goodbye!", "OK, thanks so much. Bye, Dive.", "GOOD-BYE", "Bye bye",
+                       "Goodbye and thank you", "All right, see you later.", "Talk to you soon",
+                       "Thanks, we’re done.", "That's all, thank you.", "That's all for now.", "Good night!", "Bye for now"] {
+            var turns = LiveTurns()
+            turns.append(speech(phrase), now: 1)
+            XCTAssertFalse(turns.goodbyeReady(now: 1.6), phrase)
+            XCTAssertTrue(turns.goodbyeReady(now: 2), phrase)
+        }
+    }
+
+    func testThanksAndMentioningFarewellsStayConnected() {
+        for phrase in ["Thank you.", "Thanks!", "Thank you so much, Dive.", "OK, thanks for your help.",
+                       "Type thank you, goodbye", "Don't say goodbye", "When I say bye, what happens?",
+                       "Send a message saying goodbye", "Play Goodbye", "Bye is the word to type",
+                       "Bye, actually wait", "I’m done with this page", "See yesterday's timers"] {
+            var turns = LiveTurns()
+            turns.append(speech(phrase), now: 1)
+            XCTAssertFalse(turns.goodbyeReady(now: 5), phrase)
+            XCTAssertFalse(turns.stopRequested, phrase)
+        }
+    }
+
+    func testFarewellCannotBeConsumedByActionOrTriggeredByReply() throws {
+        var turns = LiveTurns()
+        turns.append(try event(#"{"type":"session.output_transcript.delta","delta":"Thank you, goodbye!"}"#), now: 0)
+        XCTAssertFalse(turns.goodbyeReady(now: 1))
+        turns.append(speech("Thank you, good", end: 1200), now: 1)
+        XCTAssertTrue(turns.accept(try delegation, now: 1.1))
+        turns.append(speech("bye!", start: 1200), now: 1.2)
+        XCTAssertNil(turns.preparation(now: 1.5))
+        XCTAssertNil(turns.take(now: 1.95))
+        XCTAssertTrue(turns.goodbyeReady(now: 2.2))
+        turns.discardPendingSpeech()
+        XCTAssertFalse(turns.goodbyeReady(now: 3))
+    }
+
+    func testOnlyGoodbyeEndsPairedAutomation() {
+        XCTAssertTrue(LiveEnd.goodbye.endsAutomation(paired: true))
+        XCTAssertFalse(LiveEnd.goodbye.endsAutomation(paired: false))
+        for ending in [LiveEnd.stopped, .timeLimit, .failed(.connection), .failed(.locked)] {
+            XCTAssertFalse(ending.endsAutomation(paired: true))
+        }
+        var turns = LiveTurns()
+        turns.append(speech("Stop Live."), now: 1)
+        XCTAssertTrue(turns.stopRequested)
+        XCTAssertFalse(turns.goodbyeReady(now: 3))
+    }
+
+    func testContinuationCancelsPendingGoodbye() {
+        var turns = LiveTurns()
+        turns.append(speech("Bye"), now: 1)
+        turns.append(speech(" is the word I want to translate.", start: 1810, end: 2600), now: 1.6)
+        XCTAssertFalse(turns.goodbyeReady(now: 3))
+        turns.append(speech("Thanks, bye.", start: 4200, end: 4900), now: 4)
+        XCTAssertTrue(turns.goodbyeReady(now: 5))
+    }
+
     func testFixedDestinationAndVideoAnswer() throws {
         let request = try LiveAPI.request(key: "test-only", offer: "example", actions: false)
         XCTAssertEqual(request.url?.absoluteString, "https://api.openai.com/v1/live/sessions")

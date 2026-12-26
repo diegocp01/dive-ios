@@ -2,10 +2,22 @@
 import SwiftUI
 import AgentLoop
 
+enum ModelStatus {
+    static func label(online: Bool, running: Bool, liveActions: Bool?) -> String {
+        if let liveActions {
+            return liveActions
+                ? "GPT-Live 1.2 · Screen + mic\nSol Ultrafast · Actions enabled"
+                : "GPT-Live 1.2 · Screen + mic · Read only"
+        }
+        if running {
+            return online ? "Talk · Terra · Screen and transcript sharing" : "Talk · On-device commands"
+        }
+        return online ? "GPT-Live 1.2 · Voice and screen\nSol Ultrafast · Optional phone actions" : "Save an OpenAI key and turn on Use OpenAI."
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var session: SessionController
-    @State private var settings = false
-    @State private var liveConsent = false
     @State private var liveSelection: Bool?
     @State private var typed = ""
     @FocusState private var typing: Bool
@@ -25,7 +37,7 @@ struct ContentView: View {
                     HStack {
                         Text("Dive").font(.title2.bold())
                         Spacer()
-                        Button("Settings", systemImage: "gearshape") { settings = true }
+                        Button("Settings", systemImage: "gearshape") { session.startSheet = .settings }
                             .labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle)
                             .controlSize(.large).disabled(!session.canConfigure)
                     }
@@ -51,14 +63,14 @@ struct ContentView: View {
                     .accessibilityHidden(true)
                     }
                     VStack(spacing: 10) {
-                        Text(active ? session.label : session.paired ? "Ready to talk" : "Connect Dive Touch")
+                        Text(active ? session.label : session.liveEntry == .setup ? "Welcome to Dive" : session.liveFailed ? "Live interrupted" : "Ready for Live")
                             .foregroundStyle(.white).font(.title.bold()).minimumScaleFactor(0.75)
                         if active {
                             Text(session.heard.isEmpty ? "Leave the app and speak normally." : session.heard)
                         } else if !session.paired {
-                            Text("Open Dive Touch and allow notifications. Come back and tap Connect. Press and hold the pairing notification, then choose Allow.")
+                            Text("Ask about your screen with Live. For phone actions, open Dive Touch first, then connect below and approve the pairing notification.")
                         } else {
-                            Text(session.online ? "“Open Clock and show me where to start a timer.”" : "Say “Open Calculator”, then “Tap seven”.")
+                            Text(session.online ? "“Open Clock and show me where to start a timer.”" : "Share your screen and speak naturally. You choose whether Dive can take actions.")
                         }
                     }
                     .foregroundStyle(.secondary)
@@ -87,30 +99,33 @@ struct ContentView: View {
                                     .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }.padding(12).background(.white.opacity(0.08), in: Capsule())
                         }
-                        Label(session.live.map { $0.allowsActions ? "Screen + mic · Actions on" : "Screen + mic · Read only" }
-                              ?? (session.online ? "Terra · Screen and transcript sharing" : "On device · Basic commands"),
+                        Label(ModelStatus.label(online: session.online, running: session.isRunning,
+                                                liveActions: session.live?.allowsActions),
                               systemImage: session.online ? "cloud" : "iphone")
                             .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                         Button {
-                            Task {
-                                if active { await session.stop() }
-                                else if !session.paired { await session.checkTouch() }
-                                else { await session.start() }
-                            }
+                            if active { Task { await session.stop() } }
+                            else { session.requestLive() }
                         } label: {
-                            Label(active ? (session.live == nil ? "Stop listening" : "Stop Live") : session.checking ? "Connecting…" : session.paired ? "Talk" : "Connect",
-                                  systemImage: active ? "stop.fill" : session.paired ? "waveform" : "link")
+                            Label(active ? (session.live == nil ? "Stop listening" : "Stop Live") : session.liveEntry.title,
+                                  systemImage: active ? "stop.fill" : "waveform")
                                 .font(.title3.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 13)
                         }
-                        .accessibilityIdentifier("talk-button")
+                        .accessibilityIdentifier(active ? "stop-button" : "live-button")
                         .buttonStyle(.borderedProminent).tint(active ? .red : mint)
                         .foregroundStyle(active ? .white : .black)
                         .disabled(session.isStopping || session.checking)
-                        if !active && session.online {
-                            Button { liveConsent = true } label: {
-                                Label("Start Live", systemImage: "rectangle.inset.filled.and.person.filled")
-                                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
-                            }.buttonStyle(.bordered).disabled(!session.canConfigure)
+                        if session.offersTalk {
+                            VStack(spacing: 4) {
+                                Button("Use Talk instead") { Task { await session.startTalkFallback() } }
+                                    .accessibilityIdentifier("talk-fallback")
+                                Text(session.online
+                                     ? "Talk sends screenshots and transcripts to Terra. Turn off Use OpenAI for local commands."
+                                     : "On-device voice and text commands.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                         if active {
                             if session.speaking {
@@ -128,6 +143,9 @@ struct ContentView: View {
                                 Button("End Automation") { Task { await session.endAutomation() } }
                             }.font(.subheadline).disabled(session.checking)
                         } else {
+                            Button(session.checking ? "Connecting…" : "Connect Dive Touch") {
+                                Task { await session.checkTouch() }
+                            }.disabled(!session.canConfigure)
                             Text("“Automation Running” is the iOS touch helper.").font(.footnote)
                         }
                     }
@@ -140,19 +158,22 @@ struct ContentView: View {
         .multilineTextAlignment(.center)
         .background(LinearGradient(colors: [Color(red: 0.03,green: 0.11,blue: 0.14),.black], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
         .tint(mint)
-        .sheet(isPresented: $liveConsent, onDismiss: {
+        .sheet(item: $session.startSheet, onDismiss: {
             guard let actions = liveSelection else { return }
             liveSelection = nil
             Task { await session.startLive(actions: actions) }
-        }) {
-            LiveConsent(paired: session.paired) { actions in
-                liveSelection = actions
-                liveConsent = false
+        }) { sheet in
+            switch sheet {
+            case .settings:
+                SettingsView().disabled(!session.canConfigure)
+            case .live:
+                LiveConsent(paired: session.paired) { actions in
+                    liveSelection = actions
+                    session.startSheet = nil
+                }
             }
         }
-        .sheet(isPresented: $settings) { SettingsView().disabled(!session.canConfigure) }
         .onChange(of: session.isRunning) { _, active in if !active { typed = "" } }
-        .onChange(of: session.canConfigure) { _, idle in if !idle { settings = false } }
     }
 }
 
@@ -167,7 +188,7 @@ private struct LiveConsent: View {
                 Section {
                     Label("Screen and microphone", systemImage: "waveform.circle.fill").font(.headline)
                     Text("OpenAI receives live video of your entire display and microphone audio, even in other apps. Hide notifications and stop before opening private screens.")
-                    Text("GPT-Live replies aloud and remembers this call. Use headphones. Stop Live or end screen sharing to disconnect.")
+                    Text("GPT-Live 1.2 replies aloud and remembers this call. Use headphones. Stop Live or end screen sharing to disconnect.")
                 }
                 Section {
                     Toggle("Allow phone actions", isOn: $actions).disabled(!paired)

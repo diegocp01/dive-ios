@@ -59,7 +59,7 @@ final class AudioInputMonitor {
         if recommendation == .shouldResume {
             recover()
         } else {
-            failed("Microphone interrupted. Tap Talk to start again.")
+            failed("Microphone interrupted. Return to Dive to start again.")
         }
     }
 
@@ -81,7 +81,7 @@ final class AudioInputMonitor {
             retried = false
         } else if now - lastBuffer >= .seconds(2) {
             if retried {
-                failed("No microphone audio. Check your input device and tap Talk again.")
+                failed("No microphone audio. Check your input device and restart from Dive.")
             } else {
                 retried = true
                 recover()

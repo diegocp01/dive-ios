@@ -18,7 +18,7 @@ enum KeyProvider: String, CaseIterable {
     }
 
     func request(key: String) -> URLRequest {
-        let endpoint = "https://api.openai.com/v1/models/gpt-6.1-terra"
+        let endpoint = "https://api.openai.com/v1/models/\(LiveAPI.model)"
         var request = URLRequest(url: URL(string: endpoint)!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         return request
@@ -29,8 +29,8 @@ enum KeyProvider: String, CaseIterable {
 
         var message: String {
             switch self {
-            case .accepted: "Connection successful. Key accepted."
-            case .rejected: "Access denied. Check the key and its permissions."
+            case .accepted: "GPT-Live 1.2 model access verified."
+            case .rejected: "GPT-Live access denied. Check the key and its permissions."
             case .limited: "Too many requests. Try again later."
             case .unavailable: "Couldn’t verify this key. Try again later."
             case .offline: "Couldn’t connect. Check your internet connection."
@@ -44,7 +44,7 @@ enum KeyProvider: String, CaseIterable {
         case 429: return .limited
         case 200:
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let valid = json?["id"] as? String == "gpt-6.1-terra"
+            let valid = json?["id"] as? String == LiveAPI.model
             return valid ? .accepted : .unavailable
         default: return .unavailable
         }

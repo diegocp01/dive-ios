@@ -8,10 +8,18 @@ struct StardiveApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .environmentObject(session)
-                .preferredColorScheme(.dark)
+            root.environmentObject(session)
         }
+    }
+}
+
+private extension StardiveApp {
+    @ViewBuilder var root: some View {
+        #if DEBUG
+        if let scene = DemoScene.requested { DemoView(scene: scene) } else { ContentView() }
+        #else
+        ContentView()
+        #endif
     }
 }
 

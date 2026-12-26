@@ -64,6 +64,11 @@ fallback, `clear` and `submit` are unchanged.
 defaults it to true, and `iCTRLUITests/ActionHandler.swift` gates the lookup. Update both
 Stardive and the runner: older runners ignore the option and still perform the query.
 
+## Dive Touch icon
+
+`Config/RunnerIcon/*.png` and `Config/DiveTouch.icon` are Dive's own artwork, drawn by
+`tools/icon.sh` from `Shared/DiveMark.swift`. They replace the runner's icon and nothing else.
+
 ## Signed builds
 
 Xcode can select a provisioning profile that disappears before it gets embedded in the

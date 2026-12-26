@@ -101,6 +101,19 @@ final class LivePeer: NSObject {
         }
     }
 
+    /// Loudness of the microphone and the reply, from 0 to 1, for the on-screen form only.
+    func levels() async -> (microphone: Double, reply: Double) {
+        guard enabled, let peer else { return (0, 0) }
+        let report = await peer.statistics()
+        var microphone = 0.0, reply = 0.0
+        for stat in report.statistics.values where stat.values["kind"] as? String == "audio" {
+            guard let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue else { continue }
+            if stat.type == "media-source" { microphone = max(microphone, level) }
+            if stat.type == "inbound-rtp" { reply = max(reply, level) }
+        }
+        return (microphone, reply)
+    }
+
     func report(_ id: String, _ message: String) {
         if !send(["type": "session.commentary.append", "event_id": "event_\(UUID().uuidString)",
                   "delegation_id": id, "content": String(message.prefix(800))]) { onFailure?() }

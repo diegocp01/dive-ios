@@ -5,10 +5,10 @@ Live is an experimental, opt-in iPhone mode inspired by [Skydive](https://openai
 ## Try it safely
 
 1. Enable **Use OpenAI** in Dive. Hide notifications, use headphones and open a non-sensitive test screen. Avoid passwords, private messages and payments.
-2. Tap **Start Live**. Leave **Allow phone actions** off. Confirm screen and microphone sharing and choose the entire display in the iOS picker. Keep Dive in front until it says Live. System audio capture is off. Your microphone can still pick up nearby voices.
+2. Tap **Start Live**. Turn **Allow phone actions** off for this first check. It starts on when Dive Touch is paired. Confirm screen and microphone sharing and choose the entire display in the iOS picker. Keep Dive in front until it says Live. System audio capture is off. Your microphone can still pick up nearby voices.
 3. Switch to Calculator by hand. Ask “What number do you see?” Change the number manually and ask again. Ask Dive to press a number and confirm the display stays unchanged in read-only mode.
 4. Tap **Stop Live** or use the Live Activity or Control Center stop control. Check that screen and microphone indicators disappear. “Stop listening” also ends Live when recognized. Use the physical controls if the voice connection stalls.
-5. To try actions, pair Dive Touch first, start a new Live call and explicitly enable **Allow phone actions**. Try “Open Calculator.” Wait for it to open, then say “Press five.” Check that one digit appears. Speak a complete request each time. Start a second command while an action is in progress and verify the first one stops. A gesture already dispatched can finish. End Automation is separate and shuts down Dive Touch.
+5. To try actions, pair Dive Touch first, start a new Live call and leave **Allow phone actions** on. Try “Open Calculator.” Wait for it to open, then say “Press five.” Check that one digit appears. Speak a complete request each time. Start a second command while an action is in progress and verify the first one stops. A gesture already dispatched can finish. End Automation is separate and shuts down Dive Touch.
 
 ## What leaves the phone
 

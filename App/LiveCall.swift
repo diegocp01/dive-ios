@@ -2,6 +2,7 @@ import AgentLoop
 import ActionModels
 import AVFoundation
 import RunnerClient
+import enum RunnerClient.JSONValue
 import StardiveProtocol
 
 /// Only the paired helper supplies lock state. A missing reply is distinct
@@ -19,6 +20,23 @@ extension RunnerClient: LiveLockChecking {
 /// Only a complete launch request with a unique local app name can skip
 /// visual planning. Other utterances go through the full action loop.
 enum LiveLaunch {
+    enum Stage: String {
+        case lookup = "App lookup"
+        case launch = "App launch"
+        case verify = "Foreground check"
+
+        func failure(_ error: Error) -> String {
+            guard let issue = error as? RunnerError else { return "\(rawValue) failed" }
+            switch issue {
+            case .unreachable: return "Dive Touch offline · Reopen helper"
+            case .unauthorized, .notPaired: return "Pairing expired · Check link"
+            case .timeout: return "\(rawValue) timed out"
+            case .rpc(let code, _): return "\(rawValue) rejected (\(code))"
+            default: return "\(rawValue) failed"
+            }
+        }
+    }
+
     static func name(in speech: String) -> String? {
         let text = speech.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -41,7 +59,14 @@ enum LiveLaunch {
 
 extension RunnerClient {
     func liveAppID(named name: String) async throws -> String? {
-        let response = try await call("list_apps", ["element_type": "all", "text": .string(name)])
+        let response: [String: JSONValue]
+        do {
+            response = try await call("list_apps", ["element_type": "all", "text": .string(name)])
+        } catch RunnerError.rpc(code: -32602, message: _) {
+            // Older helpers reject the all-apps filter. Retry only this read.
+            try Task.checkCancellation()
+            response = try await call("list_apps", ["text": .string(name)])
+        }
         let apps = response["apps"]?.arrayValue?.compactMap { entry -> LiveLaunch.RunnerClientApp? in
             guard let name = entry["name"]?.stringValue, let id = entry["bundle_id"]?.stringValue else { return nil }
             return .init(name: name, id: id)
@@ -55,6 +80,8 @@ extension RunnerClient {
 final class LivePhone: PhoneControl, @unchecked Sendable {
     private let lock = NSLock()
     private var revoked = false
+    private var stage = LiveLaunch.Stage.lookup
+    var launchStage: LiveLaunch.Stage { lock.withLock { stage } }
     private var sent = 0
     var sentActions: Int { lock.withLock { sent } }
     private let phone: any PhoneControl & LiveLockChecking
@@ -96,8 +123,9 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         try await checkUnlock()
         guard let id = try await runner.liveAppID(named: name) else { return nil }
         try await checkUnlock()
+        lock.withLock { stage = .launch }
         let result = try await runner.call("launch_app", ["bundle_id": .string(id)])
-        lock.withLock { sent += 1 }
+        lock.withLock { sent += 1; stage = .verify }
         try await checkUnlock()
         guard result["foreground_app"]?.stringValue == id else { return false }
         let screen = try await observe(includeImage: false)
@@ -302,7 +330,8 @@ final class LiveCall {
                     return
                 }
             } catch {
-                self?.finish(request, result: "App launch stopped. No automatic retry.", status: "Launch stopped")
+                let message = lease.launchStage.failure(error)
+                self?.finish(request, result: "\(message). Check the phone before retrying.", status: message)
                 return
             }
             guard !Task.isCancelled else { return }

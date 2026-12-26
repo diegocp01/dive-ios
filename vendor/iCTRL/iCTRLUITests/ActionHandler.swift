@@ -440,7 +440,9 @@ class ActionHandler {
         if method == "tap_points" { return tapPoints(params) }
         let cmd = ActionCommand(method: method, params: params)
         readFrame = nil
-        if let t = cmd.elementType, let raws = Self.typeFilterRaws(t), raws.isEmpty {
+        // App enumeration uses "all" to include system apps. It isn't an AX type.
+        let allApps = (method == "list_apps" || method == "installed_apps") && cmd.elementType?.lowercased() == "all"
+        if !allApps, let t = cmd.elementType, let raws = Self.typeFilterRaws(t), raws.isEmpty {
             return (nil, JSONRPCError(code: -32602, message:
                 "Unknown element_type '\(t)'. Use a type name as page_source prints it — e.g. Button, StaticText, " +
                 "TextField (also matches SearchField/SecureTextField), SearchField, Cell, Image, Switch, Link, " +

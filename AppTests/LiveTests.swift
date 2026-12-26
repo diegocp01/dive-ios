@@ -1,5 +1,6 @@
 import XCTest
 import CoreVideo
+import RunnerClient
 import StardiveProtocol
 @testable import Stardive
 
@@ -112,6 +113,14 @@ final class LiveTests: XCTestCase {
         }
         peer.close()
         XCTAssertFalse(peer.enabled)
+    }
+
+    func testLookupFailureDoesNotImplyLaunchOrLeakDetails() {
+        let issue = RunnerError.rpc(code: -32602, message: "private data")
+        XCTAssertEqual(LiveLaunch.Stage.lookup.failure(issue), "App lookup rejected (-32602)")
+        XCTAssertEqual(LiveLaunch.Stage.launch.failure(issue), "App launch rejected (-32602)")
+        XCTAssertEqual(LiveLaunch.Stage.verify.failure(RunnerError.timeout(method: "page_source", seconds: 1)),
+                       "Foreground check timed out")
     }
 
     func testDirectLaunchNeedsACompleteRequestAndAnExactUniqueName() {

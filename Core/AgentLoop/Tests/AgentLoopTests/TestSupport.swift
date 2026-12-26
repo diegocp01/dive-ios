@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 import XCTest
 import StardiveProtocol
@@ -235,7 +236,7 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
         var observation = screen
         if let capturedAt { observation.capturedAt = capturedAt }
         if let elements { observation.elements = elements }
-        observation.jpeg = includeImage ? Data([0xFF, 0xD8]) : nil
+        observation.jpeg = includeImage ? (screen.jpeg ?? Data([0xFF, 0xD8])) : nil
         return observation
     }
 

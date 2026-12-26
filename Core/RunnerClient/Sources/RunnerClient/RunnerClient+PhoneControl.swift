@@ -63,6 +63,8 @@ extension RunnerClient: PhoneControl {
         switch action {
         case .tap, .tapPoint:
             try await tap([try point(of: action, in: observation)], on: observation)
+        case .gesture(let gesture):
+            try await performGesture(gesture, on: observation)
         case .type(let text):
             // The optional append warning needs a full accessibility query that can hang the composer.
             _ = try await call("type", ["text": .string(text), "check_existing": false, "settle": false])
@@ -146,6 +148,36 @@ extension RunnerClient: PhoneControl {
 
     /// JSON-RPC's code for a method the server does not have.
     private static let methodNotFound = -32601
+
+    private func performGesture(_ gesture: PhoneGesture, on screen: Observation) async throws {
+        guard let points = gesture.path(on: screen), let start = points.first else {
+            throw RunnerError.invalidResponse("Invalid gesture or target outside the display.")
+        }
+        var params: [String: JSONValue] = ["expected_width": .number(screen.width),
+            "expected_height": .number(screen.height), "settle": false]
+        let method: String
+        switch gesture {
+        case .hold, .doubleTap:
+            if case .hold = gesture {
+                method = "long_press"
+                params["duration"] = 0.7
+            } else {
+                method = "double_tap"
+            }
+            params["x"] = .number(start.x)
+            params["y"] = .number(start.y)
+        default:
+            method = "drag"
+            params["points"] = .array(points.map { .object(["x": .number($0.x), "y": .number($0.y)]) })
+            switch gesture {
+            case .switcher: params["duration"] = 0.84
+            case .drag: params["duration"] = 0.55
+            case .back: params["duration"] = 0.28
+            default: params["duration"] = 0.32
+            }
+        }
+        _ = try await call(method, params)
+    }
 
     private func swipe(_ direction: SwipeDirection, width: Double, height: Double) async throws {
         switch direction {

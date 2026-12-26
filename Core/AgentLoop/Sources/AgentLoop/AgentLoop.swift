@@ -80,6 +80,18 @@ public actor AgentLoop {
 
     private var lastStatus = AgentStatus.listening
     private var assignment: Assignment?
+    private var conversation: [ConversationTurn] = []
+
+    public func forgetConversation() {
+        conversation.removeAll()
+        dismiss(showing: .halted("Forgot", detail: "Conversation cleared"))
+    }
+
+    private func remember(_ reply: String, for id: Int) {
+        guard config.sessionMemory, let active = assignment, active.id == id else { return }
+        conversation.append(ConversationTurn(request: active.instruction, reply: reply))
+        if conversation.count > 4 { conversation.removeFirst(conversation.count - 4) }
+    }
     private var assignmentCount = 0
     /// The turn, local command or pause in progress. Each waits for the one it replaced to
     /// unwind before it starts, so two never use the phone at once.
@@ -136,6 +148,10 @@ public actor AgentLoop {
     public func handle(utterance: String) {
         let heard = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !heard.isEmpty else { return }
+        if config.sessionMemory, ["forget this conversation", "clear session memory"].contains(LocalCommand.normalised(heard)) {
+            forgetConversation()
+            return
+        }
         if let command = LocalCommand(utterance: heard) {
             run(command, heard: heard)
             return
@@ -159,7 +175,7 @@ public actor AgentLoop {
     /// otherwise a fresh task. `isSpoken` is false when `heard` is the transcript so far of a
     /// sentence the user is still speaking.
     private func begin(_ heard: String, isSpoken: Bool, at now: Date) {
-        if var corrected = assignment, corrected.acceptsCorrection(at: now, window: config.correctionWindow) {
+        if var corrected = assignment, (!config.sessionMemory || corrected.endedAt == nil), corrected.acceptsCorrection(at: now, window: config.correctionWindow) {
             // A sentence whose turn died before it ended is replaced, not kept as an instruction line.
             if corrected.isSpoken { corrected.earlier = corrected.instruction }
             corrected.spoken = heard
@@ -389,8 +405,27 @@ public actor AgentLoop {
             }
             if turn.metrics.actions > performed {
                 noteTapResult(before: before, after: observation, turn: &turn)
+                if config.compareScreens, assignment?.id == turn.assignmentID,
+                   let i = assignment?.history.indices.last, let step = assignment?.history[i],
+                   step.action.touchesPhone, step.outcome != "editor opened" {
+                    switch ScreenChange.compare(before, observation) {
+                    case .changed:
+                        turn.unconfirmedAction = nil
+                        if step.outcome == "ok" || step.outcome.hasPrefix("touch sent, controls unchanged") {
+                            assignment?.history[i].outcome = "screen changed; check the actual result"
+                            turn.missedPoint = nil
+                        }
+                    case .unchanged where before.sameControls(as: observation):
+                        assignment?.history[i].outcome = "no visible change; verify before doing anything else"
+                        if case .wait = step.action { break }
+                        turn.unconfirmedAction = step.action
+                    default:
+                        if !before.sameControls(as: observation) { turn.unconfirmedAction = nil }
+                    }
+                }
             } else if !before.sameControls(as: observation) {
                 turn.missedPoint = nil
+                turn.unconfirmedAction = nil
             }
             lookedAt = clock.now()
         }
@@ -472,10 +507,11 @@ public actor AgentLoop {
             }
             return try await openPostComposer(on: observation, turn: &turn)
         }
-        let request = ModelRequest(
+        var request = ModelRequest(
             instruction: assignment.instruction, observation: observation, history: assignment.history,
             sentenceUnfinished: early
         )
+        request.context = conversation
         turn.metrics.modelCalls += 1
         if early { turn.metrics.earlyModelCalls += 1 }
         let call = ModelCall(model: model, request: request)
@@ -556,6 +592,7 @@ public actor AgentLoop {
                     record(CompletedStep(action: action), for: turn.assignmentID)
                     end(turn.assignmentID)
                     turn.isDone = true
+                    remember(turn.answer ?? summary, for: turn.assignmentID)
                     emit(.done(turn.answer ?? summary))
                 case .say(let text):
                     if config.verifyActions, touchedPhone { return .lookAgain(afterTouching: true) }
@@ -565,6 +602,7 @@ public actor AgentLoop {
                         try Task.checkCancellation()
                         end(turn.assignmentID)
                         turn.isDone = true
+                        remember(pin.caption, for: turn.assignmentID)
                         emit(.done(pin.caption))
                         return .done
                     }
@@ -576,6 +614,9 @@ public actor AgentLoop {
                     guard trust.permits(action) else { return .lookAgain(afterTouching: touchedPhone) }
                     guard turn.metrics.actions < config.maxActions else {
                         throw TaskFailure.limit("Stopped after \(config.maxActions) actions without finishing")
+                    }
+                    if turn.unconfirmedAction == action {
+                        throw TaskFailure.phone("No visible change. Stopped before repeating the action.")
                     }
                     if let problem = observation.problem(with: action) {
                         record(CompletedStep(action: action, outcome: "failed: \(problem)"), for: turn.assignmentID)
@@ -626,9 +667,18 @@ public actor AgentLoop {
                         together.append(next)
                         trustAfter = trustAfter.after(next, decidedFrom: observation)
                     }
+                    if case .gesture = action {
+                        let fresh = try await onPhone { try await self.phone.observe(includeImage: true) }
+                        guard fresh.sameControls(as: observation),
+                              !config.compareScreens || ScreenChange.compare(observation, fresh) != .changed else {
+                            record(CompletedStep(action: action, outcome: "gesture withheld because the view changed"), for: turn.assignmentID)
+                            return .reconsider(fresh)
+                        }
+                    }
                     if action.isTap, clock.now().timeIntervalSince(observation.capturedAt) >= Self.tapFreshness {
-                        let fresh = try await onPhone { try await self.phone.observe(includeImage: false) }
-                        guard (!openingPost || PostComposer.button(on: fresh) != nil),
+                        let fresh = try await onPhone { try await self.phone.observe(includeImage: self.config.compareScreens) }
+                        guard (!self.config.compareScreens || ScreenChange.compare(observation, fresh) != .changed),
+                              (!openingPost || PostComposer.button(on: fresh) != nil),
                               together.allSatisfy({ fresh.stillShows($0, from: observation) }) else {
                             record(CompletedStep(action: action, outcome: "not tapped: target changed; choose from the new screen"),
                                    for: turn.assignmentID)
@@ -756,7 +806,7 @@ public actor AgentLoop {
     /// at the name the transcript ends in, which the next word may change.
     private func needsRestOfSentence(_ action: Action, on observation: Observation, heard: String) -> Bool {
         switch action {
-        case .done, .say, .confirm, .type, .enter:
+        case .done, .say, .confirm, .type, .enter, .gesture:
             return true
         case .wait, .swipe, .home:
             return false
@@ -953,6 +1003,7 @@ private struct Turn: Sendable {
     var firstPerformedAt: Date?
     var unconfirmedEditor: ScreenElement?
     var missedPoint: MissedPoint?
+    var unconfirmedAction: Action?
     /// The text of the turn's latest `say`.
     var answer: String?
     /// Whether the model has declared the instruction complete.

@@ -3,6 +3,7 @@ import ActionModels
 import AgentLoop
 import AVFoundation
 import Combine
+import Speech
 import Foundation
 import RunnerClient
 import UIKit
@@ -32,6 +33,14 @@ final class SessionController: ObservableObject {
     @Published var useCloud = UserDefaults.standard.bool(forKey: "duoCloud") {
         didSet { UserDefaults.standard.set(useCloud, forKey: "duoCloud") }
     }
+    @Published var speakReplies = UserDefaults.standard.bool(forKey: "speakReplies") {
+        didSet { UserDefaults.standard.set(speakReplies, forKey: "speakReplies") }
+    }
+    @Published var memoryEnabled = UserDefaults.standard.object(forKey: "sessionMemory") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(memoryEnabled, forKey: "sessionMemory") }
+    }
+    @Published private(set) var speaking = false
+    private let speaker = ReplySpeaker()
     var online: Bool { hasKey && useCloud }
 
     @Published private(set) var isStarting = false
@@ -105,9 +114,22 @@ final class SessionController: ObservableObject {
         }
     }
 
+    func startFromControl() async throws {
+        if isRunning { return }
+        guard canConfigure, paired, UIApplication.shared.isProtectedDataAvailable,
+              AVAudioApplication.shared.recordPermission == .granted,
+              SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            throw ControlFailure(message: "Unlock your phone and complete microphone, speech and pairing setup in Dive.")
+        }
+        await start(fromControl: true)
+        guard isRunning else {
+            throw ControlFailure(message: problem.isEmpty ? "Open Dive Touch and try again." : problem)
+        }
+    }
+
     /// `listening: false` starts a test session: the microphone runs only to keep the app alive
     /// in the background, and nothing it picks up is recognised or sent anywhere.
-    func start(listening: Bool = true) async {
+    func start(listening: Bool = true, fromControl: Bool = false) async {
         guard canConfigure else { return }
         isStarting = true
         defer {
@@ -122,22 +144,27 @@ final class SessionController: ObservableObject {
         phase = .thinking
         label = "Starting"
         heard = ""
-        let startup = Task {
+        let startup = Task { [self] in
             let model = DiveModel(key: online ? SecretStore.get(.openai) : nil)
             if listening { try prepareSpeech() }
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
             try Task.checkCancellation()
             await island.start(.init(phase: .thinking, label: "Starting", heard: ""))
             try Task.checkCancellation()
+            if fromControl && !island.isShowing {
+                throw ControlFailure(message: "Enable Live Activities for Dive to start from Control Center.")
+            }
             let phone = try await connectRunner()
             try Task.checkCancellation()
             self.phone = phone
             var config = AgentLoopConfig()
             config.manualCommit = true
             config.verifyActions = online
+            config.sessionMemory = online && memoryEnabled
+            config.compareScreens = true
             config.showPointer = { [weak self] pin in await self?.preview(pin) }
             config.startsWhileSpeaking = online
-            config.correctionWindow = online ? 5 : 0
+            config.correctionWindow = 0
             config.maxEarlyModelCalls = 2
             let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop
@@ -163,6 +190,9 @@ final class SessionController: ObservableObject {
         }
 
         isRunning = true
+        if fromControl {
+            island.watchForEnd { [weak self] in await self?.stop() }
+        }
         monitorInput(listening: listening)
         lastSpeech = .now
         if !island.lastError.isEmpty { problem = island.lastError }
@@ -200,6 +230,11 @@ final class SessionController: ObservableObject {
 
     private func teardown() async {
         dismissPointer()
+        log.clear()
+        utterances.removeAll()
+        lastTask = nil
+        lastReply = ""
+        heard = ""
         meter?.invalidate()
         meter = nil
         inputMonitor?.stop()
@@ -215,6 +250,8 @@ final class SessionController: ObservableObject {
     }
 
     private func detachInput() {
+        speaker.cancel()
+        speaking = false
         mic.stop()
         appleSpeech?.stop()
         appleSpeech = nil
@@ -353,10 +390,12 @@ final class SessionController: ObservableObject {
     // MARK: - Events
 
     private func receive(_ event: SpeechEvent, from loop: AgentLoop) async {
-        guard self.loop === loop else { return }
+        guard self.loop === loop, !speaking else { return }
         lastSpeech = .now
         switch event {
         case .partial(let text):
+            let words = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
+            if !words.isEmpty, ["clear session memory", "forget this conversation"].contains(where: { $0.hasPrefix(words) }) { return }
             if ["stop", "stop listening", "end session", "stop dive"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
                 await loop.stop()
                 return
@@ -366,6 +405,10 @@ final class SessionController: ObservableObject {
         case .utterance(let text):
             if ["stop listening", "end session", "stop dive"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
                 await stop()
+                return
+            }
+            if ["forget this conversation", "clear session memory"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
+                await forget()
                 return
             }
             utterances.append(text)
@@ -383,6 +426,7 @@ final class SessionController: ObservableObject {
         guard isRunning, let loop else { return }
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.isEmpty else { return }
+        if speaking { stopReply() }
         await receive(.utterance(line), from: loop)
     }
 
@@ -424,9 +468,46 @@ final class SessionController: ObservableObject {
         await loop?.cancelPendingConfirmation()
     }
 
+    func forget() async {
+        if speaking { stopReply() }
+        utterances.removeAll()
+        lastReply = ""
+        lastTask = nil
+        log.clear()
+        dismissPointer()
+        await loop?.forgetConversation()
+    }
+
+    func stopReply() {
+        guard speaking else { return }
+        speaker.cancel()
+        resumeListening()
+    }
+
+    private func resumeListening() {
+        speaking = false
+        guard isRunning, let appleSpeech, inputMonitor?.paused != true else { return }
+        do {
+            try appleSpeech.start()
+            show(.listening, "Listening", heard: "")
+        } catch {
+            problem = describe(error)
+            Task { await self.stop() }
+        }
+    }
+
     private func apply(_ status: AgentStatus) {
         guard inputMonitor?.paused != true else { return }
+        if speaking && status.phase == .listening { return }
         if status.phase == .error || status.phase == .done { lastReply = status.detail }
+        if isRunning, speakReplies, status.phase == .done, status.label == "Done",
+           !ReplySpeaker.phrase(status.detail).isEmpty, let appleSpeech {
+            speaking = true
+            appleSpeech.stop()
+            show(.done, "Speaking", heard: status.detail)
+            speaker.speak(status.detail) { [weak self] in self?.resumeListening() }
+            return
+        }
         let phase = Phase(rawValue: status.phase.rawValue) ?? .listening
         let detail = status.detail.isEmpty ? (utterances.last ?? "") : status.detail
         show(phase, status.label, heard: detail, countdown: status.countdown.map { Int($0.rounded(.up)) })

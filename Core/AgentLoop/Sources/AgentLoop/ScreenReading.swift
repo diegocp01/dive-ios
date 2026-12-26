@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import StardiveProtocol
 
 extension ScreenElement {
@@ -74,6 +75,8 @@ extension Observation {
     /// Why `action` cannot be performed on this screen, or nil when it can be attempted.
     func problem(with action: Action) -> String? {
         switch action {
+        case .gesture(let gesture) where gesture.path(on: self) == nil:
+            "invalid gesture or target outside the screen"
         case .tap(let index) where element(index) == nil:
             "there is no element \(index) on the screen"
         case .tapPoint(let x, let y) where x < 0 || y < 0 || x > width || y > height:

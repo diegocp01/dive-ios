@@ -98,7 +98,15 @@ struct ContentView: View {
                         .foregroundStyle(active ? .white : .black)
                         .disabled(session.isStopping || session.checking)
                         if active {
-                            Text("Say “Stop listening” to end voice input.").font(.footnote)
+                            if session.speaking {
+                                Button("Skip reply") { session.stopReply() }
+                            } else {
+                                Text("Say “Stop listening” to end voice input.").font(.footnote)
+                            }
+                            if session.online && session.memoryEnabled {
+                                Button("Clear session memory") { Task { await session.forget() } }
+                                    .font(.footnote)
+                            }
                         } else if session.paired {
                             HStack(spacing: 24) {
                                 Button("Check link") { Task { await session.checkTouch() } }

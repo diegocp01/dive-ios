@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import StardiveProtocol
 
 /// The deterministic check, outside the model, for actions that send, post, pay, buy or delete.
@@ -26,6 +27,16 @@ enum RiskGate {
     /// What is about to happen, when `action` needs a countdown; nil when it does not.
     static func risk(of action: Action, in observation: Observation) -> String? {
         switch action {
+        case .gesture(let gesture):
+            guard let points = gesture.path(on: observation) else { return "Invalid gesture" }
+            for point in points {
+                for hit in observation.elements(atX: point.x, y: point.y) where !isNeverRisky(hit) {
+                    if names(of: hit).contains(where: { mentions($0, committing) || mentions($0, deleting) }) {
+                        return "Gesture over " + (hit.label.isEmpty ? hit.identifier : hit.label)
+                    }
+                }
+            }
+            return nil
         case .tap, .tapPoint:
             guard let target = observation.target(of: action), !isNeverRisky(target),
                   let point = observation.point(of: action),

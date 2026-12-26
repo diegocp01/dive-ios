@@ -9,6 +9,8 @@ public struct AgentLoopConfig: Sendable {
     public var manualCommit = false
     /// Re-observe after changes before accepting a completion from the model.
     public var verifyActions = false
+    public var sessionMemory = false
+    public var compareScreens = false
     public var showPointer: (@Sendable (ScreenPointer) async -> Void)?
     /// Model calls one task may make before it is stopped with an error. A task always makes
     /// its first call.

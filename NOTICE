@@ -10,3 +10,10 @@ and each changed file says so in its first line. iCTRL's licence is in vendor/iC
 and its own third-party acknowledgements are in vendor/iCTRL/NOTICE.md.
 
 Dive, 2026. Local modifications to Stardive and its vendored iCTRL include the UI, voice session, direct OpenAI integration, local commands, manual completion of sensitive actions, loopback-only pairing and display checks. See README.md.
+
+Design acknowledgements
+PallavAg and the Mobile Dive contributors, https://github.com/PallavAg/mobile-dive
+Apache License 2.0, revision 24a3bb13ecf214778430eee8c4b5f447b47b5d44.
+Their work informed Dive's gestures, screen comparisons, conversation memory,
+spoken replies and Control Center controls. See README.md for source references.
+Dive implements these features independently. No Mobile Dive source is bundled.

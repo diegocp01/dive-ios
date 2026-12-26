@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import ActionModels
 import Foundation
 import StardiveProtocol
@@ -26,6 +27,10 @@ final class SessionLog: @unchecked Sendable {
 
     var recentTaps: [String] {
         lock.withLock { Array(taps.reversed()) }
+    }
+
+    func clear() {
+        lock.withLock { lines.removeAll(); taps.removeAll() }
     }
 
     func clearTaps() {

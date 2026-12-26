@@ -435,7 +435,7 @@ final class LiveCall {
     var timing: ((String) -> Void)?
     var update: ((String, String, String) -> Void)?
     var preview: ((ScreenPointer) -> Void)?
-    var finished: ((String, LiveFailure?) -> Void)?
+    var finished: ((LiveEnd) -> Void)?
     var allowsActions: Bool { phone != nil }
 
     init(key: String, phone: (any PhoneControl & LiveLockChecking)?) {
@@ -495,7 +495,8 @@ final class LiveCall {
             if now - selectedAt > 30 { end(.timeout) }
             return
         }
-        if now - selectedAt >= 600 { close(); finished?("Live ended at the ten-minute limit.", nil); return }
+        if turns.goodbyeReady(now: now) { finish(.goodbye); return }
+        if now - selectedAt >= 600 { finish(.timeLimit); return }
         guard screen.capturing else { end(.capture); return }
         guard screen.frames.ready else {
             cancelPreparation()
@@ -686,9 +687,13 @@ final class LiveCall {
     }
 
     private func end(_ reason: LiveFailure?) {
+        finish(reason.map(LiveEnd.failed) ?? .stopped)
+    }
+
+    private func finish(_ ending: LiveEnd) {
         guard !closed else { return }
         close()
-        finished?(reason?.localizedDescription ?? "", reason)
+        finished?(ending)
     }
 
     func close() {

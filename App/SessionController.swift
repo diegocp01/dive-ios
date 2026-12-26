@@ -295,12 +295,23 @@ final class SessionController: ObservableObject {
                 guard let call, self?.live === call else { return }
                 self?.preview(pin)
             }
-            call.finished = { [weak self, weak call] message, failure in
+            call.finished = { [weak self, weak call] ending in
+                guard let self, let call, self.live === call else { return }
+                // Live has closed the microphone and capture. Keep the local shutdown
+                // request alive briefly if another app is in front.
+                let shutdown = ending.endsAutomation(paired: self.paired)
+                let background = shutdown
+                    ? UIApplication.shared.beginBackgroundTask(withName: "End Dive Touch")
+                    : UIBackgroundTaskIdentifier.invalid
                 Task { @MainActor in
-                    guard let self, let call, self.live === call else { return }
-                    self.problem = message
-                    self.liveFailed = failure?.offersTalk == true
+                    defer {
+                        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+                    }
+                    guard self.live === call else { return }
+                    self.problem = ending.message
+                    self.liveFailed = ending.failure?.offersTalk == true
                     await self.stop()
+                    if shutdown { await self.endAutomation() }
                 }
             }
             show(.thinking, "Choose your screen", heard: "Approve sharing in the iOS picker.")
@@ -424,12 +435,20 @@ final class SessionController: ObservableObject {
         guard canConfigure, let stored = SecretStore.get(.runner),
               let credentials = try? JSONDecoder().decode(RunnerCredentials.self, from: Data(stored.utf8)) else { return }
         checking = true
+        touchStatus = "Ending automation…"
         defer { checking = false }
         do {
-            _ = try await RunnerClient(credentials: credentials).call("config", ["stop_server": true], timeout: 5)
+            let response = try await RunnerClient(credentials: credentials).call("config", ["stop_server": true], timeout: 5)
+            guard response["stopping"]?.boolValue == true else {
+                throw RunnerError.invalidResponse("Dive Touch did not acknowledge shutdown.")
+            }
+            touchScreen = ""
             touchStatus = "Automation stopped. Reopen Dive Touch to reconnect."
             problem = ""
-        } catch { problem = describe(error) }
+        } catch {
+            touchStatus = ""
+            problem = "Couldn’t confirm that Dive Touch stopped. Check the Automation Running banner."
+        }
     }
 
     /// Uses the stored pairing with the on-phone runner, or asks the user to approve a new one.

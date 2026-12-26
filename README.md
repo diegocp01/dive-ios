@@ -38,7 +38,7 @@ Open Dive → Settings → OpenAI to save a dedicated API key in the phone Keych
 1. Open **Dive** and tap **Set Up Live** to save a key and enable **Use OpenAI**. Enable Live Activities. You can use Live read-only without pairing a helper.
 2. For phone actions, open **Dive Touch**, allow notifications and approve iOS automation. The **Automation Running** banner belongs to this helper. Return to Dive, tap the Dive Touch button at the top left, then **Connect**. Hold the authorization notification and choose **Allow** for Dive. Decline unexpected requests.
 3. Hide private notifications. Tap **Start Live**, leave **Allow phone actions** on or turn it off to only ask questions, then approve microphone and full-display sharing. Stay present and keep the phone unlocked. With actions on, try “Open Clock, switch to Stopwatch, then go to Timers.”
-4. Tap **Stop Live** or use the Live Activity to stop sharing. To finish with the helper, tap the Dive Touch button, then **End Automation** to shut down the helper. Reopen Dive Touch to use it again. A phone restart may require relaunch from the Mac.
+4. Say **“Thank you, goodbye”** to end Live and shut down paired Dive Touch. “Thank you” alone keeps the call open. To leave the helper running, say or tap **Stop Live**. You can also tap the Dive Touch button and choose **End Automation**. Reopen Dive Touch to use it again. A phone restart may require relaunch from the Mac.
 
 In Control Center, add **Start Dive** and **Stop Dive**. Start opens setup or the Live consent screen, just like the Shortcuts action. Stop ends the session and leaves the helper ready.
 

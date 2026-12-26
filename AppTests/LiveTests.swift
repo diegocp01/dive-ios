@@ -5,6 +5,12 @@ import StardiveProtocol
 @testable import Stardive
 
 final class LiveTests: XCTestCase {
+    func testAppSupportsBackgroundScreenAndAudio() throws {
+        let modes = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])
+        XCTAssertTrue(modes.contains("screen-capture"))
+        XCTAssertTrue(modes.contains("audio"))
+    }
+
     private func event(_ json: String) throws -> LiveEvent {
         try JSONDecoder().decode(LiveEvent.self, from: Data(json.utf8))
     }

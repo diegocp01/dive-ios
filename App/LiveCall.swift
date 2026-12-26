@@ -120,9 +120,11 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
 
     func tryLaunch(_ speech: String) async throws -> Bool? {
         guard let runner = phone as? RunnerClient, let name = LiveLaunch.name(in: speech) else { return nil }
+        guard let revision = frames.revision else { throw ChangedScreen() }
         try await checkUnlock()
         guard let id = try await runner.liveAppID(named: name) else { return nil }
         try await checkUnlock()
+        guard frames.revision == revision else { throw ChangedScreen() }
         lock.withLock { stage = .launch }
         let result = try await runner.call("launch_app", ["bundle_id": .string(id)])
         lock.withLock { sent += 1; stage = .verify }
@@ -135,13 +137,16 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     func observe(includeImage: Bool) async throws -> Observation {
         try check()
         try await checkUnlock()
+        guard let revision = frames.revision else { throw ChangedScreen() }
         let screen = try await phone.observe(includeImage: includeImage)
+        guard frames.revision == revision else { throw ChangedScreen() }
         try check()
         return screen
     }
 
     func perform(_ action: Action, decidedFrom old: Observation) async throws {
         try check()
+        guard let revision = frames.revision else { throw ChangedScreen() }
         switch action {
         case .home, .wait: break
         case .swipe where old.width == 0: break // Local paging, no screen target.
@@ -159,6 +164,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             }
         }
         try await checkUnlock()
+        guard frames.revision == revision else { throw ChangedScreen() }
         try await phone.perform(action, decidedFrom: old)
         if case .wait = action { return }
         lock.withLock { sent += 1 }
@@ -240,6 +246,7 @@ final class LiveCall {
 
     private func tick() {
         guard !closed else { return }
+        screen.frames.expirePause(now: now)
         if let failure = screen.frames.failure { end(failure); return }
         guard let selectedAt else {
             if now - startedAt > 90 { end(.timeout) }
@@ -250,6 +257,11 @@ final class LiveCall {
             return
         }
         if now - selectedAt >= 600 { close(); finished?("Live ended at the ten-minute limit."); return }
+        guard screen.capturing else { end(.capture); return }
+        guard screen.frames.ready else {
+            turns.discardPendingSpeech()
+            return
+        }
         if let frame = screen.frames.next(now: now) { peer.frame(frame) }
         if let request = turns.take(now: now) {
             guard let phone, action == nil, !request.text.isEmpty else {
@@ -292,7 +304,7 @@ final class LiveCall {
             if turns.stopRequested { end(nil); return }
             update?(action == nil ? "Live" : "Live · Acting", turns.input, turns.output)
         case "session.delegation.created":
-            guard ready else { return }
+            guard ready, screen.frames.ready else { return }
             if !allowsActions {
                 if let item = event.delegation, item.target == "client" {
                     peer.report(item.id, "Read-only. Give spoken guidance only.")

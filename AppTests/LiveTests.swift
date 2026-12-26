@@ -72,6 +72,35 @@ final class LiveTests: XCTestCase {
         XCTAssertNil(frames.next(now: 3))
     }
 
+    func testScreenSwitchRequiresFreshPixelsAndBlocksGestures() async throws {
+        let frames = LiveFrames()
+        let phone = FakeLivePhone()
+        let lease = LivePhone(phone, frames: frames)
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 60, 100, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let frame = try XCTUnwrap(buffer)
+        frames.store(frame, now: 1)
+        let first = frames.revision
+        let before = try await lease.observe(includeImage: false)
+        frames.pause(now: 2)
+        XCTAssertNil(frames.next(now: 3))
+        XCTAssertNil(frames.revision)
+        do { try await lease.perform(.home, decidedFrom: before); XCTFail() }
+        catch is LivePhone.ChangedScreen {}
+        let count = await phone.actions
+        XCTAssertEqual(count, 0)
+        frames.store(frame, now: 3)
+        XCTAssertNotEqual(frames.revision, first)
+        XCTAssertTrue(frames.ready)
+        XCTAssertTrue(frames.next(now: 3) === frame)
+        frames.pause(now: 4)
+        frames.pause(now: 6)
+        frames.expirePause(now: 7)
+        XCTAssertEqual(frames.failure, .pauseTimeout)
+        frames.store(frame, now: 8)
+        XCTAssertFalse(frames.ready)
+    }
+
     func testVoiceStopWinsOverDelegation() throws {
         var turns = LiveTurns()
         XCTAssertTrue(turns.accept(try delegation, now: 1))

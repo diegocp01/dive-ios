@@ -1,9 +1,12 @@
 import Foundation
 
 enum LiveFailure: Error, LocalizedError {
+    case pauseTimeout, resize
     case connection, video, access, limit, capture, timeout, unavailable, locked, unknownLock
     var errorDescription: String? {
         switch self {
+        case .pauseTimeout: "Screen capture stayed paused for three seconds. Start Live again."
+        case .resize: "The display size changed. Start Live again."
         case .locked: "Dive Touch reported a locked phone. Sharing stopped. Unlock it and check the link again."
         case .unknownLock: "Dive Touch couldn't verify lock state. Reopen Dive Touch and check the link."
         case .connection: "Live disconnected. Check your network and try again."
@@ -118,6 +121,11 @@ struct LiveTurns {
         invalidated = false
         pending = Pending(id: item.id, offset: offset, received: now)
         return true
+    }
+
+    mutating func discardPendingSpeech() {
+        input = ""
+        if pending != nil { invalidated = true }
     }
 
     var stopRequested: Bool {

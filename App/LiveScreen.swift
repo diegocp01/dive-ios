@@ -10,6 +10,30 @@ final class LiveFrames: NSObject, @unchecked Sendable {
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
     private var changed = false
+    private var pausedAt: TimeInterval?
+    private var dimensions: (Int, Int)?
+    private var generation = 0
+    private static let grace: TimeInterval = 3
+
+    // App switches can temporarily suspend display output. Release the old
+    // surface immediately. Neither idle nor another pause restarts the clock.
+    func pause(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.withLock {
+            guard stopped == nil, pausedAt == nil else { return }
+            latest = nil
+            changed = false
+            pausedAt = now
+            generation += 1
+        }
+    }
+
+    func expirePause(now: TimeInterval) {
+        lock.withLock {
+            if let pausedAt, now - pausedAt >= Self.grace, stopped == nil { stopped = .pauseTimeout }
+        }
+    }
+
+    var revision: Int? { lock.withLock { stopped == nil && pausedAt == nil ? generation : nil } }
     private var stopped: LiveFailure?
     private var lastSent: TimeInterval = -.infinity
 
@@ -19,17 +43,23 @@ final class LiveFrames: NSObject, @unchecked Sendable {
 
     var failure: LiveFailure? { lock.withLock { stopped } }
 
-    func store(_ frame: CVPixelBuffer) {
+    func store(_ frame: CVPixelBuffer, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard RTCCVPixelBuffer.supportedPixelFormats().contains(NSNumber(value: CVPixelBufferGetPixelFormatType(frame)))
         else { invalidate(); return }
         lock.withLock {
             guard stopped == nil else { return }
-            if let latest, CVPixelBufferGetWidth(latest) != CVPixelBufferGetWidth(frame) ||
-                CVPixelBufferGetHeight(latest) != CVPixelBufferGetHeight(frame) {
-                stopped = .capture
+            if let pausedAt, now - pausedAt >= Self.grace {
+                stopped = .pauseTimeout
+                return
+            }
+            let size = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame))
+            if let dimensions, dimensions != size {
+                stopped = .resize
                 self.latest = nil
                 return
             }
+            dimensions = size
+            pausedAt = nil
             latest = frame
             changed = true
         }
@@ -60,6 +90,7 @@ extension LiveFrames: SCStreamOutput, SCStreamDelegate {
             switch status {
             case .complete, .started: break
             case .idle: return
+            case .suspended, .blank: pause(); return
             default: invalidate(); return
             }
         }
@@ -71,6 +102,7 @@ extension LiveFrames: SCStreamOutput, SCStreamDelegate {
 @MainActor
 final class LiveScreen: NSObject, SCContentSharingPickerObserver {
     let frames = LiveFrames()
+    var capturing: Bool { stream?.isCapturing == true }
     private let picker = SCContentSharingPicker.shared
     private var stream: SCStream?
     private var selection: SCContentFilter?
@@ -141,6 +173,7 @@ final class LiveScreen {
     let frames = LiveFrames()
     var selected: (() -> Void)?
     var ended: ((LiveFailure?) -> Void)?
+    var capturing: Bool { false }
     func present() throws { throw LiveFailure.unavailable }
     func start() async throws { throw LiveFailure.unavailable }
     func stop() { frames.invalidate() }

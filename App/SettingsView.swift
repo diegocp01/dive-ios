@@ -14,13 +14,22 @@ struct SettingsView: View {
                         .disabled(!session.hasKey)
                     Text("When enabled, GPT-6.1 Terra receives screen images, visible controls and transcripts as you speak. Notifications may be visible. Dive takes another look to check results. Each model call incurs API charges.").font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("Conversation") {
+                    Toggle("Remember follow-ups", isOn: $session.memoryEnabled)
+                        .disabled(!session.online)
+                    Text("With OpenAI, include the last four completed exchanges during this session. Say “Clear session memory” to forget them.").font(.footnote)
+                    Toggle("Speak replies", isOn: $session.speakReplies)
+                    Text("Answers play aloud. Recognition pauses while Dive speaks. Use Stop in the Live Activity or Control Center to interrupt.").font(.footnote)
+                }
                 Section("Phone control") {
+                    Text("In Control Center, add Start Dive and Stop Dive. Set up microphone access and Live Activities here first. The controls leave Dive Touch running.")
                     Text("Open Dive Touch first. The Automation Running banner means the touch helper is active. Stop listening ends voice input. End Automation also shuts down the helper.")
                     Text("Speech recognition runs on this iPhone in US English. Keep it unlocked. Stop before passwords or private screens. Listening ends after three quiet minutes. Check each action, especially after folding.")
                     NavigationLink("Recent taps") { RecentTapsView() }
                 }
                 Section {
                     Text("Built from Stardive and iCTRL. Independent of Apple and OpenAI.")
+                    Link("Mobile Dive · interaction design reference", destination: URL(string: "https://github.com/PallavAg/mobile-dive")!)
                     Link("Stardive source", destination: URL(string: "https://github.com/DanielOu1208/stardive")!)
                 }
             }

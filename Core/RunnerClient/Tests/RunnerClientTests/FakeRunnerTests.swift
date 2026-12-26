@@ -17,6 +17,24 @@ final class FakeRunnerTests: XCTestCase {
 
     // MARK: - perform
 
+    func testGestureCallsAndBounds() async throws {
+        let runner = try await FakeRunner { _ in .result(["message": "ok"]) }
+        defer { runner.stop() }
+        let client = runner.client()
+        let gestures: [PhoneGesture] = [.doubleTap(1), .hold(1), .scrollDown(10), .drag(30, 10, 90, 80), .back, .switcher]
+        for g in gestures { try await client.perform(.gesture(g), decidedFrom: calculator) }
+        XCTAssertEqual(runner.calls.map(\.method), ["double_tap", "long_press", "drag", "drag", "drag", "drag"])
+        XCTAssertTrue(runner.calls.allSatisfy { $0.params["expected_width"] == 440 && $0.params["expected_height"] == 956 })
+        let path = try XCTUnwrap(PhoneGesture.scrollDown(10).path(on: calculator))
+        XCTAssertEqual(path[0].y - path[1].y, 95.6, accuracy: 0.001)
+        let switcher = try XCTUnwrap(PhoneGesture.switcher.path(on: calculator))
+        XCTAssertEqual(switcher[1], switcher[2])
+        for g in [PhoneGesture.drag(-1, 0, 1, 1), .drag(20, 20, 440, 350), .hold(88), .scrollUp(95)] {
+            do { try await client.perform(.gesture(g), decidedFrom: calculator); XCTFail("Invalid gesture") } catch { }
+        }
+        XCTAssertEqual(runner.calls.count, gestures.count)
+    }
+
     func testEachActionSendsTheseRunnerCalls() async throws {
         let runner = try await FakeRunner { _ in .result(["message": "ok"]) }
         defer { runner.stop() }

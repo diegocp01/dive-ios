@@ -1,4 +1,4 @@
-This source distribution includes the runner subset only. The original Stardive notes below refer to the full tree. Dive additionally modifies iCTRLUITests.swift for mandatory local pairing and ActionHandler.swift to refresh geometry and check the dimensions of tap batches. DiveTouch.yml builds a standalone runner.
+This source distribution includes the runner subset only. The original Stardive notes below refer to the full tree. Dive additionally modifies iCTRLUITests.swift for mandatory local pairing and ActionHandler.swift to refresh geometry and check the dimensions of tap batches, holds, double taps and drag paths. Dive gestures with expected dimensions also stop when a system alert covers the app. DiveTouch.yml builds a standalone runner.
 
 # Vendored code
 

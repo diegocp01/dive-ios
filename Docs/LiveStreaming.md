@@ -1,0 +1,18 @@
+# Live screen and voice investigation
+
+**Recommendation** — prototype a separate, opt-in “Live” mode. Keep the current snapshot mode available. This PR does not start screen sharing, upload continuous audio, add a server or start a live session.
+
+## What is available
+
+[OpenAI’s Skydive description](https://openai.com/index/meet-skydive/) describes simultaneous screen video and speech. [Mobile Dive](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/Docs/Architecture.md) connects to an unofficial ChatGPT service. Dive can keep its API-based workflow and paired local helper while using documented interfaces for a prototype. Desktop latency and feature parity remain open questions.
+
+- **Capture.** Present Apple's [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit) picker from an explicit user action. Use the selected filter to create an SCStream. Feed display buffers to a native WebRTC video source. Use one microphone source, exclude other apps' audio and never write recordings to disk. A compile-only probe against iOS 27 verified picker, stream and screen output types. Full-screen selection, background operation, fold transitions and simultaneous mic routing still need device testing.
+- **Transport.** Negotiate audio, send-only H.264 video and the events data channel together before making the offer. Exchange the offer via an authenticated session broker using GPT-Live-1.2 and POST /v1/live/sessions. Keep the broker's project key on the server. Don't send the user's existing Keychain key to that server. Use a per-user budget and time limit. Media travels directly over WebRTC. The [OpenAI guide](https://developers.openai.com/api/docs/guides/voice-webrtc#share-a-screen-or-canvas) demonstrates screen sharing in a browser. The native iOS bridge needs a prototype.
+- **Actions.** Start with read-only replies. Next, use client delegation for explicit spoken tasks. Serialize one active request at a time into Dive's existing loop. Fetch a fresh screenshot and control list locally for Terra when it needs to act. The delegated model has no continuous video track. With Responses delegation the service can share sampled frames, while client delegation needs its own image handling. See [delegation and images](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context). Never allow a frame, transcript of device playback or automated visual event to grant permission for an action.
+- **Stopping.** Give each call and view a generation counter. Invalidate outstanding work on Stop, mic loss, capture loss, lock, app change or geometry change. Recheck the foreground and touch target before sending a gesture. Keep sensitive final actions manual. On Stop, block all new gestures first, cancel work, end the stream and close the whole session. Simply detaching the track can leave recent frames available. Start fresh after new consent.
+
+## Cost and validation
+
+At the [documented GPT-Live-1.2 example rates](https://developers.openai.com/api/docs/guides/voice-latency-cost#estimate-conversation-costs), ten active minutes with video would cost about $0.70 for the live session ($0.50 audio and $0.20 video), plus model, image, tool and infrastructure charges. Verify rates before a trial. The prototype has made no billable calls.
+
+First use a test screen with no notifications. Measure speech-to-first-action, interruption-to-stop, visual staleness, thermal load and battery drain against snapshot mode. Test losing network, taking over by hand, locking and stopping while a command is queued. Require new consent on restart and zero queued actions after stop. Keep cloud streaming disabled until these checks pass.

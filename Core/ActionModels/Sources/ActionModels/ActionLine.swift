@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 import StardiveProtocol
 
@@ -28,6 +29,21 @@ public enum ActionLine {
         switch keyword.lowercased() {
         case "tap": return tap(argument)
         case "tap_xy", "tap-xy", "tapxy": return point(argument).map { .tapPoint(x: $0.x, y: $0.y) }
+        case "hold", "double_tap":
+            guard let n = Int(argument), n > 0 else { return nil }
+            return .gesture(keyword.lowercased() == "hold" ? .hold(n) : .doubleTap(n))
+        case "back": return argument.isEmpty ? .gesture(.back) : nil
+        case "switcher": return argument.isEmpty ? .gesture(.switcher) : nil
+        case "drag":
+            let parts = argument.split(whereSeparator: { $0.isWhitespace || $0 == "," })
+            let p = parts.compactMap { Double($0) }
+            guard parts.count == 4, p.count == 4, p.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
+            return .gesture(.drag(p[0], p[1], p[2], p[3]))
+        case "scroll":
+            let parts = argument.lowercased().split(whereSeparator: \.isWhitespace)
+            guard parts.count == 2, let n = Int(parts[1]), (1...70).contains(n) else { return nil }
+            if parts[0] == "up" { return .gesture(.scrollUp(n)) }
+            return parts[0] == "down" ? .gesture(.scrollDown(n)) : nil
         case "type": return quoted(argument).map { .type(text: $0) }
         case "enter": return isNote(argument) ? .enter : nil
         case "home": return isNote(argument) ? .home : nil
@@ -46,6 +62,16 @@ public enum ActionLine {
         switch action {
         case .tap(let element): "tap \(element)"
         case .tapPoint(let x, let y): "tap_xy \(number(x)) \(number(y))"
+        case .gesture(let gesture):
+            switch gesture {
+            case .hold(let n): "hold \(n)"
+            case .doubleTap(let n): "double_tap \(n)"
+            case .drag(let x, let y, let u, let v): "drag \(number(x)) \(number(y)) \(number(u)) \(number(v))"
+            case .scrollUp(let n): "scroll up \(n)"
+            case .scrollDown(let n): "scroll down \(n)"
+            case .back: "back"
+            case .switcher: "switcher"
+            }
         case .type(let text): "type \(quote(text))"
         case .enter: "enter"
         case .swipe(let direction): "swipe \(direction.rawValue)"

@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 import StardiveProtocol
 
@@ -38,6 +39,15 @@ extension Action {
         case .tap, .tapPoint: "Tapping"
         case .type: "Typing"
         case .enter: "Entering"
+        case .gesture(let g):
+            switch g {
+            case .back: "Going back"
+            case .switcher: "App switcher"
+            case .doubleTap: "Double tap"
+            case .hold: "Holding"
+            case .scrollDown, .scrollUp: "Scrolling"
+            case .drag: "Dragging"
+            }
         case .swipe: "Scrolling"
         case .home: "Going Home"
         case .open(let app): "Opening \(app)"

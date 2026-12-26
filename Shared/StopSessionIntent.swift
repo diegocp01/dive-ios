@@ -14,7 +14,11 @@ struct StopSessionIntent: LiveActivityIntent {
     static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
+        #if DIVE_APP
+        await SessionController.shared.stop()
+        #else
         NotificationCenter.default.post(name: .stardiveStopRequested, object: nil)
+        #endif
         return .result()
     }
 }

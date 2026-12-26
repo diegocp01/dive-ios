@@ -8,6 +8,8 @@ import WidgetKit
 struct StardiveWidgetsBundle: WidgetBundle {
     var body: some Widget {
         StardiveLiveActivity()
+        StartDiveControl()
+        StopDiveControl()
     }
 }
 

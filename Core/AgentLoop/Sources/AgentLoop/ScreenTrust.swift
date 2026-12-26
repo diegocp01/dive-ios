@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import StardiveProtocol
 
 /// How much of the observation a batch was decided from still holds while the batch runs.
@@ -50,7 +51,7 @@ enum ScreenTrust: Equatable {
             return self
         case .type:
             return .focusOnly
-        case .enter, .swipe, .home, .open:
+        case .enter, .swipe, .gesture, .home, .open:
             return .unknown
         case .tap(let index):
             guard let element = observation.element(index) else { return .unknown }

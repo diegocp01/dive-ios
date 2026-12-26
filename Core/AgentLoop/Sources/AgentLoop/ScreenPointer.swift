@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 import StardiveProtocol
 
@@ -27,6 +28,13 @@ public struct ScreenPointer: Sendable {
     }
 
     init?(taps: [Action], on screen: Observation) {
+        if case .gesture(let gesture)? = taps.first, let points = gesture.path(on: screen) {
+            targets = points.map { Target(x: $0.x / screen.width, y: $0.y / screen.height) }
+            jpeg = screen.jpeg
+            guidance = false
+            caption = taps[0].statusLabel
+            return
+        }
         targets = taps.compactMap { Self.target($0, on: screen) }
         guard !targets.isEmpty else { return nil }
         jpeg = screen.jpeg

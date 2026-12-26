@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 
 // The contract between Stardive's parts. Each part lives in its own package under Core/ and
@@ -97,6 +98,7 @@ public enum Action: Sendable, Equatable {
     case type(text: String)
     case enter
     case swipe(SwipeDirection)
+    case gesture(PhoneGesture)
     case home
     case open(app: String)
     case wait(seconds: Double)
@@ -166,7 +168,19 @@ public struct CompletedStep: Sendable, Equatable {
     }
 }
 
+/// Bounded user and assistant text from completed turns. No image or action log.
+public struct ConversationTurn: Sendable, Equatable, Encodable {
+    public let request: String
+    public let reply: String
+
+    public init(request: String, reply: String) {
+        self.request = String(request.prefix(240))
+        self.reply = String(reply.prefix(240))
+    }
+}
+
 public struct ModelRequest: Sendable {
+    public var context: [ConversationTurn] = []
     /// What the user asked for, with any later corrections appended on new lines.
     public var instruction: String
     public var observation: Observation

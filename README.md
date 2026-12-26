@@ -32,6 +32,16 @@ Open Dive → Settings → OpenAI to save a dedicated API key in the phone Keych
 4. For multi-step requests, enable **Settings → Use OpenAI** after the dedicated key is installed. Try “Open Clock and point to the Stopwatch tab without tapping it.” Stay present and keep the phone unlocked in portrait. Hold the same display open during each gesture.
 5. Say “Stop” to interrupt a task. Say **“Stop listening”** or use the Live Activity to turn off voice input. Tap **End Automation** in Dive to shut down the separate touch helper. Reopen Dive Touch to use it again. A phone restart may require relaunch from the Mac.
 
+## Try the new controls
+
+- **Gestures.** Try “Press and hold Weather,” “Double tap the picture,” “Scroll down a little,” “Go back” or “Show the app switcher.” With OpenAI you can also describe a drag or specify a scroll distance such as 20 percent. Local mode understands exact labels, small scrolls, back and the switcher. Back uses a left-edge swipe and depends on app support. The switcher gesture assumes a Home indicator.
+- **Visual checks.** Dive compares reduced grayscale images and visible controls after action batches in OpenAI mode. It rechecks new gestures before sending them. An unchanged screen can stop an immediate repeat. Animation can cause false changes, and tiny details can be missed.
+- **Follow-ups.** With OpenAI enabled, ask a question, wait for the result, then say “Now use that one.” Remember follow-ups defaults on and includes up to four completed exchanges, capped at 240 characters per side. Turn it off in Settings, say “Clear session memory,” use the in-app clear button or end the session. Earlier requests already sent to OpenAI cannot be recalled.
+- **Speak replies.** Enable this in Settings to hear short answers using the iPhone voice. Nearby people may hear them. Speech recognition pauses during playback. Use Skip reply in Dive or Stop in the Live Activity or Control Center.
+- **Control Center.** Pair and grant microphone and speech access in Dive first. Enable Live Activities and start Dive Touch. In Control Center choose Add a Control, then add Start Dive and Stop Dive. Start requires an unlocked phone. Stop cancels the session and leaves the helper ready. End Automation in Dive also stops the helper.
+
+The [live streaming investigation](Docs/LiveStreaming.md) covers a separate future opt-in mode.
+
 ## Watching and steering
 
 Speak or type in Dive during a session. Interrupt a task with “Stop” or give a correction as it works. Try “Open Clock and switch to Timers” or “Type spring gardens in the search field and leave it there.” Check the result before continuing.
@@ -69,6 +79,7 @@ Run `tools/check-dive.sh` for offline Swift package tests and the Stardive schem
 * [Stardive by Daniel Ou](https://github.com/DanielOu1208/stardive) provided the Swift app, speech pipeline, agent loop, Live Activity, action protocol and tests. The original project includes contributions to iCTRL.
 * [OpenMinis iCTRL](https://github.com/OpenMinis/iCTRL) provided the touch runner. Dive retains the runner source and icons needed for this build. See [vendoring notes](vendor/VENDORED.md) and [third-party notices](vendor/iCTRL/NOTICE.md).
 * Dive adds direct OpenAI access, local command matching, a new interface, a Keychain handoff, manual completion for detected sensitive actions, loopback-only control and screen-size guards for folding.
-* [Mobile Dive](https://github.com/PallavAg/mobile-dive), [Skydive iOS](https://github.com/JuanQuenga/skydive-ios), [Pocketdive](https://github.com/Samraaj/Pocketdive) and [a13n Go](https://github.com/saurlax/a13n-go) were reviewed for comparison. No code from those four repositories was incorporated.
+* [PallavAg and the Mobile Dive contributors](https://github.com/PallavAg/mobile-dive/tree/24a3bb13ecf214778430eee8c4b5f447b47b5d44) inspired this update. We studied their [gestures](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/PhoneMove.swift), [screen comparisons](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/ScreenPatch.swift), [call context](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/CallMemory.swift), [spoken replies](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/SpokenReply.swift) and [Control Center workflow](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/Docs/ControlCenter.md). Dive implements these ideas independently in Swift using its existing helper. Mobile Dive is [Apache-2.0](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/LICENSE).
+* [Skydive iOS](https://github.com/JuanQuenga/skydive-ios), [Pocketdive](https://github.com/Samraaj/Pocketdive) and [a13n Go](https://github.com/saurlax/a13n-go) were reviewed for comparison. No code from those three repositories was incorporated.
 
 Distributed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) and [iCTRL's license](vendor/iCTRL/LICENSE).

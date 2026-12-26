@@ -8,6 +8,20 @@ final class IslandController {
     typealias State = StardiveActivityAttributes.ContentState
 
     private var activity: Activity<StardiveActivityAttributes>?
+    private var watcher: Task<Void, Never>?
+    func watchForEnd(_ stop: @escaping @MainActor () async -> Void) {
+        guard let activity else { return }
+        watcher?.cancel()
+        watcher = Task {
+            for await state in activity.activityStateUpdates {
+                if Task.isCancelled { return }
+                if state == .ended || state == .dismissed {
+                    await stop()
+                    return
+                }
+            }
+        }
+    }
     private var shown: State?
     private var wanted: State?
     private var flush: Task<Void, Never>?
@@ -55,6 +69,8 @@ final class IslandController {
     }
 
     func end(showing final: State? = nil) async {
+        watcher?.cancel()
+        watcher = nil
         flush?.cancel()
         flush = nil
         guard let activity else { return }

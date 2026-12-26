@@ -427,6 +427,16 @@ class ActionHandler {
         if ["screenshot", "page_source", "device_info", "tap_points", "swipe", "page"].contains(method) {
             cachedPointSize = nil
         }
+        if ["long_press", "double_tap", "drag"].contains(method), params?["expected_width"] != nil {
+            cachedPointSize = nil
+            let live = pointSize
+            guard params?["expected_width"]?.doubleValue == live.width,
+                  params?["expected_height"]?.doubleValue == live.height,
+                  !Self.isCompatibilityModeSize(live) else {
+                return (nil, .serverError("Display changed. Check the target and try again."))
+            }
+            if let err = systemAlertBlocks() { return (nil, err) }
+        }
         if method == "tap_points" { return tapPoints(params) }
         let cmd = ActionCommand(method: method, params: params)
         readFrame = nil

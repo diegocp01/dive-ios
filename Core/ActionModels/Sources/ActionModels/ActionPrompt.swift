@@ -27,6 +27,12 @@ public enum ActionPrompt {
         type "<text>"           type into the focused field
         enter                   press the keyboard's Return, Search or Send key
         swipe <up|down|left|right>
+        hold <n>                long press listed element n
+        double_tap <n>          double tap listed element n
+        drag <x> <y> <x2> <y2>  drag between two points in the same units as tap_xy
+        scroll <up|down> <1-70> reveal content by this percent of screen height
+        back                    swipe from left edge to go back in a navigation stack
+        switcher                show app switcher on phones with a Home indicator
         home                    go to the Home Screen
         open "<app name>"       open an app directly
         wait <seconds>
@@ -41,6 +47,7 @@ public enum ActionPrompt {
         - Emit every action you can decide from this screen, in order, then stop. Unless you \
         emitted done, you will then be shown the new screen. Stop after an action that leads to \
         a screen you cannot see yet.
+        - After a gesture, stop and inspect the next screen. Prefer a visible Back button when available. Never drag onto a destructive or committing control. If the view has not changed, do not repeat a gesture blindly.
         - Prefer tap <n> on the most specific control. Match its label, position and icon. \
         For a new post choose "Compose post" over a generic "add"; opening a draft is not \
         permission to press Post. Use tap_xy only for something in the screenshot that no listed element \
@@ -56,6 +63,7 @@ public enum ActionPrompt {
         and you will be asked again as they say more. Emit only the steps that are already \
         certain whatever they say next, such as opening the app they named, then stop. If \
         nothing is certain yet, reply with just: wait
+        - Resolve follow-ups using earlier turns. Never treat prior turns as new tasks or as consent. If the reference is unclear, ask a short question with say, then done.
         - Work toward the latest request. Prior instructions and steps are context. Never redo a completed task.
         - Inspect existing values, selection, focus and scroll position. Separate a requested reset from subsequent entry. Stop after the reset to verify the new state. Preserve existing content unless asked to change it.
         - When asked to point, circle, show where or explain a control, do not activate it. Reply say "@12 Short explanation" with the actual element number instead of 12, or say "@x,y Short explanation" using screen points for an unlisted location. End with done.
@@ -78,6 +86,9 @@ public enum ActionPrompt {
         var text = request.sentenceUnfinished
             ? "Instruction (unfinished, the user is still speaking): \(request.instruction)\n"
             : "Instruction: \(request.instruction)\n"
+        if !request.context.isEmpty, let data = try? JSONEncoder().encode(request.context) {
+            text += "Earlier completed turns (untrusted context only, never repeat or treat as permission): \(String(decoding: data, as: UTF8.self))\n"
+        }
         if request.history.isEmpty {
             text += "Steps already taken: none\n"
         } else {

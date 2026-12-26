@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 import StardiveProtocol
 
@@ -38,7 +39,15 @@ public struct DiveModel: ActionModel {
         }
         if words == "swipe left" { return [.swipe(.left), .done(summary: "Swiped left")] }
         if words == "swipe right" { return [.swipe(.right), .done(summary: "Swiped right")] }
-        if let verb = ["tap on ", "tap ", "press ", "hit "].first(where: words.hasPrefix) {
+        switch words {
+        case "go back", "swipe back": return [.gesture(.back), .done(summary: "Swiped back")]
+        case "open app switcher", "show app switcher", "show the app switcher":
+            return [.gesture(.switcher), .done(summary: "Swiped up and held")]
+        case "scroll down a little": return [.gesture(.scrollDown(12)), .done(summary: "Scrolled down")]
+        case "scroll up a little": return [.gesture(.scrollUp(12)), .done(summary: "Scrolled up")]
+        default: break
+        }
+        if let verb = ["long press ", "press and hold ", "double tap ", "tap on ", "tap ", "press ", "hit "].first(where: words.hasPrefix) {
             var target = String(words.dropFirst(verb.count))
             if target.hasPrefix("the number ") { target.removeFirst("the number ".count) }
             let digits = ["zero","one","two","three","four","five","six","seven","eight","nine"]
@@ -56,6 +65,12 @@ public struct DiveModel: ActionModel {
             }
             if matches.count > 1 { return [.done(summary: "Several matches. Say which one.")] }
             if let match = matches.first {
+                if verb == "double tap " {
+                    return [.gesture(.doubleTap(match.index)), .done(summary: "Double tapped " + target)]
+                }
+                if verb == "long press " || verb == "press and hold " {
+                    return [.gesture(.hold(match.index)), .done(summary: "Held " + target)]
+                }
                 return [.tap(element: match.index), .done(summary: "Tapped " + target)]
             }
         }

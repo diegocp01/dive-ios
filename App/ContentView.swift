@@ -169,11 +169,11 @@ private struct LiveConsent: View {
                 Section {
                     Toggle("Allow phone actions", isOn: $actions).disabled(!paired)
                     Text(actions
-                         ? "Dive Touch can tap, swipe and type. Terra receives spoken requests, screenshots and controls. Nearby voices can trigger actions. Stay present."
+                         ? "Dive Touch can tap, swipe and type. GPT-6.2 Sol Ultrafast receives spoken requests, recent context, screenshots and controls. Nearby voices can trigger actions. Stay present."
                          : paired ? "Read only. Ask questions about what you see." : "Read only. Connect Dive Touch first to enable actions.")
                 }
                 Section {
-                    Text("About $0.07 per active minute plus any Terra calls. Live ends after 10 minutes.")
+                    Text("About $0.07 per active minute plus separate Sol Ultrafast action charges. Live ends after 10 minutes.")
                     Button("Share screen and microphone") { choose(actions) }
                         .font(.headline).frame(maxWidth: .infinity)
                 }

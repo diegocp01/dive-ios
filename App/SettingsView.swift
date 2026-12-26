@@ -12,7 +12,7 @@ struct SettingsView: View {
                     ProviderRow(provider: .openAI)
                     Toggle("Use OpenAI", isOn: $session.useCloud)
                         .disabled(!session.hasKey)
-                    Text("When enabled, GPT-6.1 Terra receives screen images, visible controls and transcripts as you speak. Notifications may be visible. Dive takes another look to check results. Each model call incurs API charges.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Talk uses GPT-6.1 Terra. Live uses GPT-Live 1.2 for screen and voice, with GPT-6.2 Sol Ultrafast for optional actions. OpenAI receives shared screens and speech. Notifications may be visible. Dive takes another look to check results. Each model call incurs API charges.").font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Talk conversation") {
                     Toggle("Remember follow-ups", isOn: $session.memoryEnabled)

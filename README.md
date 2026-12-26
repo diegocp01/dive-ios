@@ -42,7 +42,7 @@ Open Dive → Settings → OpenAI to save a dedicated API key in the phone Keych
 
 ## Live screen and voice (experimental)
 
-With Use OpenAI enabled, tap **Start Live** to share your entire display and microphone with GPT-Live 1.2. Hide notifications first. The call replies aloud and ends after ten minutes. **Allow phone actions** starts off on every call. Leave it off to ask questions without opening Dive Touch. Turn it on for a paired session to let Terra and Dive Touch carry out spoken requests. Use **Stop Live** before opening anything private.
+With Use OpenAI enabled, tap **Start Live** to share your entire display and microphone with GPT-Live 1.2. Hide notifications first. The call replies aloud and ends after ten minutes. **Allow phone actions** starts off on every call. Leave it off to ask questions without opening Dive Touch. Turn it on for a paired session to let GPT-6.2 Sol Ultrafast plan multi-step requests for Dive Touch. Action planning incurs separate API charges. Use **Stop Live** before opening anything private.
 
 See [Live setup, costs and device checks](Docs/LiveStreaming.md). This mode needs a physical iPhone. The first build downloads the pinned WebRTC framework through Swift Package Manager.
 
@@ -54,7 +54,7 @@ On iPhones with a Dynamic Island, a mint dot shows the last target on a small ph
 
 In Talk with OpenAI enabled, Dive sends the current task, prior steps, screenshot and numbered controls to GPT-6.1 Terra. It begins planning on partial speech, streams actions, then asks the model to check a fresh screen after a batch. Screens and model responses can be stale or mistaken. The local mode has a small set of basic commands. This independent implementation was inspired by [OpenAI Skydive](https://openai.com/index/meet-skydive/). Talk uses snapshots and on-device transcription. Live uses continuous screen and microphone sharing.
 
-**Privacy.** In Talk, Apple Speech transcribes on device. The cloud switch defaults off. When enabled, billable requests may send partial words, transcripts, recent actions, visible controls and screenshots including notifications directly to OpenAI. Terra requests use store=false. Live shares continuous audio and video for the duration of your call. No OpenRouter or ChatGPT session is needed. App lookup may use Apple's store if the local catalog lacks a match. Avoid sensitive screens. The app asks you to complete recognized risky actions yourself. Labels and model output can be wrong. A misdirected gesture or an unrecognized destructive action remains possible.
+**Privacy.** In Talk, Apple Speech transcribes on device. The cloud switch defaults off. When enabled, billable requests may send partial words, transcripts, recent actions, visible controls and screenshots including notifications directly to OpenAI. Terra and Sol requests use store=false. Live shares continuous audio and video for the duration of your call. No OpenRouter or ChatGPT session is needed. App lookup may use Apple's store if the local catalog lacks a match. Avoid sensitive screens. The app asks you to complete recognized risky actions yourself. Labels and model output can be wrong. A misdirected gesture or an unrecognized destructive action remains possible.
 
 ## Why Stardive?
 
@@ -74,7 +74,7 @@ For a batch of taps, [the client](Core/RunnerClient/Sources/RunnerClient/RunnerC
 
 ## Scope and verification
 
-In the initial build on iPhone Duo with iOS 27.4 we verified signing, on-device pairing, a successful OpenAI connection, opening Calculator and pressing 7 by voice with OpenAI enabled, and returning Home. The current version uses Terra and asks it to check the screen after actions. The separate Live mode still needs on-device validation. The app targets iPhones running iOS 27 and later. Only iPhone Duo has been tested on hardware. Other layouts and folding mid-gesture remain experimental. The helper uses developer services and private interfaces that may change with iOS. This is a personal development project, not an App Store distribution.
+In the initial build on iPhone Duo with iOS 27.4 we verified signing, on-device pairing, a successful OpenAI connection, opening Calculator and pressing 7 by voice with OpenAI enabled, and returning Home. Talk uses Terra for visual planning. Live tests on the unfolded phone have verified app switching, display readback, named key taps and clearing Calculator. See [Live checks](Docs/LiveStreaming.md) for the current limits. The app targets iPhones running iOS 27 and later. Only iPhone Duo has been tested on hardware. Other layouts and folding mid-gesture remain experimental. The helper uses developer services and private interfaces that may change with iOS. This is a personal development project, not an App Store distribution.
 
 Run `tools/check-dive.sh` for offline Swift package tests and the Stardive scheme on an iPhone simulator for app tests. The opt-in Dive OpenAI test uses bundled sample images and incurs API costs. Never check credentials or signing files into source control.
 

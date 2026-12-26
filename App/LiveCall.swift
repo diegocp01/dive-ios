@@ -101,6 +101,8 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     private var revoked = false
     private var stage = LiveLaunch.Stage.lookup
     var launchStage: LiveLaunch.Stage { lock.withLock { stage } }
+    private var lastApp = ""
+    var observedApp: String { lock.withLock { lastApp } }
     private var sent = 0
     var sentActions: Int { lock.withLock { sent } }
     private let phone: any PhoneControl & LiveLockChecking
@@ -161,6 +163,12 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     }
 
     func observe(includeImage: Bool) async throws -> Observation {
+        let result = try await readScreen(includeImage: includeImage)
+        lock.withLock { lastApp = result.appBundleID }
+        return result
+    }
+
+    private func readScreen(includeImage: Bool) async throws -> Observation {
         try check()
         try await checkUnlock()
         guard let revision = frames.revision else { throw ChangedScreen() }
@@ -266,7 +274,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
                     checked = current
                 } else if current.element(index) != element { throw ChangedScreen() }
             case .open where named:
-                guard old.elements == current.elements, LiveControlModel.canUseControls(on: current) else {
+                guard LiveControlModel.canUseControls(on: current) else {
                     throw ChangedScreen()
                 }
             case .tapPoint, .gesture, .type, .enter:
@@ -329,6 +337,8 @@ final class LiveCall {
     private let phone: (any PhoneControl & LiveLockChecking)?
     private let key: String
     private var turns = LiveTurns()
+    private let planning = URLSession(configuration: .ephemeral)
+    private var prior: (request: String, app: String, finished: TimeInterval)?
     private var connecting: Task<Void, Never>?
     private var videoCheck: Task<Void, Never>?
     private var timer: Task<Void, Never>?
@@ -477,9 +487,12 @@ final class LiveCall {
         config.showPointer = { [weak self] pin in
             await self?.show(pin, for: request.id)
         }
-        var settings = ChatCompletionsActionModel.openAI(apiKey: key).configuration
-        settings.checksLockBeforeObservation = true
-        let loop = AgentLoop(phone: lease, model: LiveControlModel(planner: ChatCompletionsActionModel(settings)), config: config)
+        let context = prior.map {
+            LiveContext(bundleID: $0.app, turn: .init(request: $0.request, reply: turns.previousReply), time: $0.finished)
+        }
+        prior = nil
+        let planner = LiveSol(key: key, context: context, session: planning)
+        let loop = AgentLoop(phone: lease, model: LiveControlModel(planner: planner), config: config)
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
             do {
@@ -516,7 +529,8 @@ final class LiveCall {
     }
 
     private func finish(_ request: LiveTurns.Request, result: String, status: String) {
-        guard !Task.isCancelled, action?.id == request.id else { return }
+        guard !Task.isCancelled, let active = action, active.id == request.id else { return }
+        prior = (request.text, active.lease.observedApp, now)
         cancelAction(report: false)
         if let failure = screen.frames.failure { end(failure); return }
         progress?(status)
@@ -555,6 +569,8 @@ final class LiveCall {
         videoCheck?.cancel()
         if let interrupt { NotificationCenter.default.removeObserver(interrupt) }
         screen.stop()
+        planning.invalidateAndCancel()
+        prior = nil
         peer.close()
         turns = LiveTurns()
     }

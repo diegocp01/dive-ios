@@ -446,3 +446,53 @@ extension LiveTests {
         XCTAssertEqual(lease.sentActions, 0)
     }
 }
+
+extension LiveTests {
+    func testSolReceivesOnlyRecentSameAppContext() throws {
+        let now = ProcessInfo.processInfo.systemUptime
+        let context = LiveContext(bundleID: "test.keypad", turn: .init(request: "Try the next step", reply: "Should I retry?"), time: now)
+        XCTAssertTrue(context.recent(in: "other", now: now).isEmpty)
+        XCTAssertTrue(context.recent(in: "test.keypad", now: now + 46).isEmpty)
+        let model = LiveSol(key: "test-only", context: context, session: .shared)
+        let request = try model.makeRequest(.init(instruction: "Yes, please", observation: keypad))
+        XCTAssertEqual(request.url?.absoluteString, "https://api.openai.com/v1/responses")
+        let body = try XCTUnwrap(request.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(json["model"] as? String, "gpt-6.2-sol")
+        XCTAssertEqual(json["service_tier"] as? String, "ultrafast")
+        XCTAssertEqual(json["store"] as? Bool, false)
+        XCTAssertEqual((json["reasoning"] as? [String: String])?["effort"], "low")
+        let text = String(decoding: body, as: UTF8.self)
+        XCTAssertTrue(text.contains("Should I retry?"))
+        XCTAssertFalse(text.contains("test-only"))
+        XCTAssertFalse(text.contains("input_image"))
+    }
+
+    func testSolRejectsPartialPlansAndReplayedPrefixBeforeDispatch() throws {
+        func response(_ text: String, status: String = "completed") throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["status": status, "output": [
+                ["type": "reasoning", "summary": []],
+                ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+            ]])
+        }
+        let request = ModelRequest(instruction: "Finish entering the sequence", observation: keypad, history: [
+            .init(action: .tap(element: 5), target: "5"), .init(action: .tap(element: 6), target: "6")
+        ])
+        XCTAssertThrowsError(try LiveSol.plan(response("tap 7", status: "incomplete"), for: request))
+        XCTAssertThrowsError(try LiveSol.plan(response("tap 7\ntap 99"), for: request))
+        XCTAssertThrowsError(try LiveSol.plan(response("tap 5\ntap 6\ntap 7"), for: request))
+        XCTAssertEqual(try LiveSol.plan(response("tap 7\ntap 8"), for: request), [.tap(element: 7), .tap(element: 8)])
+    }
+
+    func testReplyIsContextAndNeverBecomesAnActionByItself() throws {
+        var turns = LiveTurns()
+        turns.append(try event(#"{"type":"session.output_transcript.delta","delta":"Should I correct that?"}"#), now: 2)
+        XCTAssertNil(turns.take(now: 3))
+        turns.append(try event(#"{"type":"session.input_transcript.delta","delta":"Yes please","start_ms":1500,"end_ms":1800}"#), now: 4)
+        XCTAssertTrue(turns.accept(try delegation, now: 4.1))
+        XCTAssertEqual(turns.take(now: 5)?.text, "Yes please")
+        XCTAssertEqual(turns.previousReply, "Should I correct that?")
+        turns.discardPendingSpeech()
+        XCTAssertTrue(turns.previousReply.isEmpty)
+    }
+}

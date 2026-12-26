@@ -27,7 +27,7 @@
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Dive listens for your spoken instructions while a session is running.</string>
+	<string>Talk listens for commands. Live streams your microphone to OpenAI while sharing your screen.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Dive turns your speech into instructions on this iPhone.</string>
 	<key>NSSupportsLiveActivities</key>

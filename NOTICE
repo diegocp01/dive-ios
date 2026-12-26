@@ -17,3 +17,7 @@ Apache License 2.0, revision 24a3bb13ecf214778430eee8c4b5f447b47b5d44.
 Their work informed Dive's gestures, screen comparisons, conversation memory,
 spoken replies and Control Center controls. See README.md for source references.
 Dive implements these features independently. No Mobile Dive source is bundled.
+
+Mobile Dive also informed the iOS picker and screen capture workflow.
+Live uses the WebRTC project via stasel/WebRTC 159.0.0 (BSD 3-Clause).
+See App/Acknowledgements/WebRTC.txt and WebRTCPackage.txt for the licenses.

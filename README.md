@@ -40,7 +40,11 @@ Open Dive → Settings → OpenAI to save a dedicated API key in the phone Keych
 - **Speak replies.** Enable this in Settings to hear short answers using the iPhone voice. Nearby people may hear them. Speech recognition pauses during playback. Use Skip reply in Dive or Stop in the Live Activity or Control Center.
 - **Control Center.** Pair and grant microphone and speech access in Dive first. Enable Live Activities and start Dive Touch. In Control Center choose Add a Control, then add Start Dive and Stop Dive. Start requires an unlocked phone. Stop cancels the session and leaves the helper ready. End Automation in Dive also stops the helper.
 
-The [live streaming investigation](Docs/LiveStreaming.md) covers a separate future opt-in mode.
+## Live screen and voice (experimental)
+
+With Use OpenAI enabled, tap **Start Live** to share your entire display and microphone with GPT-Live 1.2. Hide notifications first. The call replies aloud and ends after ten minutes. **Allow phone actions** starts off on every call. Leave it off to ask questions without opening Dive Touch. Turn it on for a paired session to let Terra and Dive Touch carry out spoken requests. Use **Stop Live** before opening anything private.
+
+See [Live setup, costs and device checks](Docs/LiveStreaming.md). This mode needs a physical iPhone. The first build downloads the pinned WebRTC framework through Swift Package Manager.
 
 ## Watching and steering
 
@@ -48,9 +52,9 @@ Speak or type in Dive during a session. Interrupt a task with “Stop” or give
 
 On iPhones with a Dynamic Island, a mint dot shows the last target on a small phone outline when iOS displays the Live Activity. Reopen Dive for a marked snapshot of the target or tap sequence. The app keeps the most recent preview in memory for up to 20 seconds for taps or 45 seconds for guidance. Dismiss it with × or stop listening. The preview shows the screen at decision time. There is no floating cursor over other apps.
 
-With OpenAI enabled, Dive sends the current task, prior steps, screenshot and numbered controls to GPT-6.1 Terra. It begins planning on partial speech, streams actions, then asks the model to check a fresh screen after a batch. Screens and model responses can be stale or mistaken. The local mode has a small set of basic commands. This independent implementation was inspired by [OpenAI Skydive](https://openai.com/index/meet-skydive/). It uses screen snapshots and on-device transcription in place of continuous video and audio streaming.
+In Talk with OpenAI enabled, Dive sends the current task, prior steps, screenshot and numbered controls to GPT-6.1 Terra. It begins planning on partial speech, streams actions, then asks the model to check a fresh screen after a batch. Screens and model responses can be stale or mistaken. The local mode has a small set of basic commands. This independent implementation was inspired by [OpenAI Skydive](https://openai.com/index/meet-skydive/). Talk uses snapshots and on-device transcription. Live uses continuous screen and microphone sharing.
 
-**Privacy.** Apple Speech transcribes on device. The cloud switch defaults off. When enabled, billable requests may send partial words, transcripts, recent actions, visible controls and screenshots including notifications directly to OpenAI. The app requests store=false. No OpenRouter or ChatGPT session is needed. App lookup may use Apple's store if the local catalog lacks a match. Avoid sensitive screens. The app asks you to complete recognized risky actions yourself. Labels and model output can be wrong. A misdirected gesture or an unrecognized destructive action remains possible.
+**Privacy.** In Talk, Apple Speech transcribes on device. The cloud switch defaults off. When enabled, billable requests may send partial words, transcripts, recent actions, visible controls and screenshots including notifications directly to OpenAI. Terra requests use store=false. Live shares continuous audio and video for the duration of your call. No OpenRouter or ChatGPT session is needed. App lookup may use Apple's store if the local catalog lacks a match. Avoid sensitive screens. The app asks you to complete recognized risky actions yourself. Labels and model output can be wrong. A misdirected gesture or an unrecognized destructive action remains possible.
 
 ## Why Stardive?
 
@@ -70,7 +74,7 @@ For a batch of taps, [the client](Core/RunnerClient/Sources/RunnerClient/RunnerC
 
 ## Scope and verification
 
-In the initial build on iPhone Duo with iOS 27.4 we verified signing, on-device pairing, a successful OpenAI connection, opening Calculator and pressing 7 by voice with OpenAI enabled, and returning Home. The current version uses Terra and asks it to check the screen after actions. The app targets iPhones running iOS 27 and later. Only iPhone Duo has been tested on hardware. Other layouts and folding mid-gesture remain experimental. The helper uses developer services and private interfaces that may change with iOS. This is a personal development project, not an App Store distribution.
+In the initial build on iPhone Duo with iOS 27.4 we verified signing, on-device pairing, a successful OpenAI connection, opening Calculator and pressing 7 by voice with OpenAI enabled, and returning Home. The current version uses Terra and asks it to check the screen after actions. The separate Live mode still needs on-device validation. The app targets iPhones running iOS 27 and later. Only iPhone Duo has been tested on hardware. Other layouts and folding mid-gesture remain experimental. The helper uses developer services and private interfaces that may change with iOS. This is a personal development project, not an App Store distribution.
 
 Run `tools/check-dive.sh` for offline Swift package tests and the Stardive scheme on an iPhone simulator for app tests. The opt-in Dive OpenAI test uses bundled sample images and incurs API costs. Never check credentials or signing files into source control.
 
@@ -80,6 +84,7 @@ Run `tools/check-dive.sh` for offline Swift package tests and the Stardive schem
 * [OpenMinis iCTRL](https://github.com/OpenMinis/iCTRL) provided the touch runner. Dive retains the runner source and icons needed for this build. See [vendoring notes](vendor/VENDORED.md) and [third-party notices](vendor/iCTRL/NOTICE.md).
 * Dive adds direct OpenAI access, local command matching, a new interface, a Keychain handoff, manual completion for detected sensitive actions, loopback-only control and screen-size guards for folding.
 * [PallavAg and the Mobile Dive contributors](https://github.com/PallavAg/mobile-dive/tree/24a3bb13ecf214778430eee8c4b5f447b47b5d44) inspired this update. We studied their [gestures](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/PhoneMove.swift), [screen comparisons](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/ScreenPatch.swift), [call context](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/CallMemory.swift), [spoken replies](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/SpokenReply.swift) and [Control Center workflow](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/Docs/ControlCenter.md). Dive implements these ideas independently in Swift using its existing helper. Mobile Dive is [Apache-2.0](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/LICENSE).
+* [WebRTC](https://webrtc.org/) and [stasel/WebRTC](https://github.com/stasel/WebRTC/tree/159.0.0) provide native audio, video and data transport. Their [notices](App/Acknowledgements) are bundled with Dive. The Live capture flow also draws on the [Mobile Dive screen picker design](https://github.com/PallavAg/mobile-dive/blob/24a3bb13ecf214778430eee8c4b5f447b47b5d44/iOS/App/Capture.swift).
 * [Skydive iOS](https://github.com/JuanQuenga/skydive-ios), [Pocketdive](https://github.com/Samraaj/Pocketdive) and [a13n Go](https://github.com/saurlax/a13n-go) were reviewed for comparison. No code from those three repositories was incorporated.
 
 Distributed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) and [iCTRL's license](vendor/iCTRL/LICENSE).

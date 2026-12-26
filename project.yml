@@ -5,6 +5,9 @@ options:
     iOS: "27.0"
   createIntermediateGroups: true
 packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: "159.0.0"
   StardiveProtocol:
     path: Core/StardiveProtocol
   RunnerClient:
@@ -34,6 +37,7 @@ targets:
       - path: Shared
     dependencies:
       - target: StardiveWidgets
+      - package: WebRTC
       - package: StardiveProtocol
       - package: RunnerClient
       - package: ActionModels
@@ -46,7 +50,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
-        NSMicrophoneUsageDescription: Dive listens for your spoken instructions while a session is running.
+        NSMicrophoneUsageDescription: Talk listens for commands. Live streams your microphone to OpenAI while sharing your screen.
         NSSpeechRecognitionUsageDescription: Dive turns your speech into instructions on this iPhone.
         NSSupportsLiveActivities: true
         NSAppTransportSecurity:

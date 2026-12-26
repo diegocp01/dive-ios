@@ -14,7 +14,7 @@ struct SettingsView: View {
                         .disabled(!session.hasKey)
                     Text("When enabled, GPT-6.1 Terra receives screen images, visible controls and transcripts as you speak. Notifications may be visible. Dive takes another look to check results. Each model call incurs API charges.").font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("Conversation") {
+                Section("Talk conversation") {
                     Toggle("Remember follow-ups", isOn: $session.memoryEnabled)
                         .disabled(!session.online)
                     Text("With OpenAI, include the last four completed exchanges during this session. Say “Clear session memory” to forget them.").font(.footnote)
@@ -24,7 +24,8 @@ struct SettingsView: View {
                 Section("Phone control") {
                     Text("In Control Center, add Start Dive and Stop Dive. Set up microphone access and Live Activities here first. The controls leave Dive Touch running.")
                     Text("Open Dive Touch first. The Automation Running banner means the touch helper is active. Stop listening ends voice input. End Automation also shuts down the helper.")
-                    Text("Speech recognition runs on this iPhone in US English. Keep it unlocked. Stop before passwords or private screens. Listening ends after three quiet minutes. Check each action, especially after folding.")
+                    Text("Talk uses on-device US English recognition. Keep it unlocked. Stop before passwords or private screens. Listening ends after three quiet minutes. Check each action, especially after folding.")
+                    Text("Live asks before streaming your screen and microphone to OpenAI. It replies aloud and ends after ten minutes. Starting from Control Center always uses Talk.")
                     NavigationLink("Recent taps") { RecentTapsView() }
                 }
                 Section {

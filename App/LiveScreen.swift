@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreImage
 #if canImport(ScreenCaptureKit)
 @preconcurrency import ScreenCaptureKit
 #endif
@@ -9,6 +10,23 @@ import WebRTC
 final class LiveFrames: NSObject, @unchecked Sendable {
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
+    private var received = Date.distantPast
+    private static let encoder = CIContext(options: [.cacheIntermediates: false])
+
+    /// Context for the planner only. Never treat video pixels as tap
+    /// coordinates. Do not consume WebRTC's pending frame or wait for a new one.
+    func referenceImage(since read: Date) -> Data? {
+        let snapshot: (CVPixelBuffer, Int)? = lock.withLock {
+            guard let latest, stopped == nil, pausedAt == nil,
+                  received >= read, resizedAt <= read else { return nil }
+            return (latest, generation)
+        }
+        guard let (buffer, version) = snapshot else { return nil }
+        let jpeg = Self.encoder.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer),
+            colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:])
+        return revision == version ? jpeg : nil
+    }
+
     private var changed = false
     private var pausedAt: TimeInterval?
     private var dimensions: (Int, Int)?
@@ -69,6 +87,7 @@ final class LiveFrames: NSObject, @unchecked Sendable {
             dimensions = size
             pausedAt = nil
             latest = frame
+            received = Date()
             changed = true
         }
     }

@@ -22,6 +22,7 @@ struct LiveSol: ActionModel {
     let key: String
     let context: LiveContext?
     let session: URLSession
+    var frames: LiveFrames? = nil
 
     func makeRequest(_ request: ModelRequest) throws -> URLRequest {
         var grounded = request
@@ -48,10 +49,15 @@ struct LiveSol: ActionModel {
         if let jpeg = grounded.observation.jpeg {
             contents.append(["type": "input_image", "image_url": "data:image/jpeg;base64," + jpeg.base64EncodedString()])
         } else {
+            if let image = frames?.referenceImage(since: grounded.observation.capturedAt) {
+                contents.append(["type": "input_image", "image_url": "data:image/jpeg;base64," + image.base64EncodedString()])
+                instructions += "\nThe Live frame is for visual context only. Its pixels are not screen points."
+            }
             instructions += """
 
             Only named controls are available. Use open with an exact app name,
-            tap <n> on a unique visible Key or Button, say or done. No coordinates.
+            tap <n> on a unique visible key, button, tab, menu item, link or cell,
+            say or done. No coordinates. Prefer a specific control over a container.
             """
         }
         let body: [String: Any] = [
@@ -85,6 +91,11 @@ struct LiveSol: ActionModel {
             }
         }
         guard !actions.isEmpty else { throw invalid }
+        if let first = request.history.first, first.outcome == "verified in foreground",
+           case let .open(opened) = first.action, case let .open(proposed) = actions.first,
+           opened.caseInsensitiveCompare(proposed) == .orderedSame {
+            throw ActionModelError.badReply("The requested app is already open.")
+        }
         // Replanning should never replay a completed series of keys. Compare
         // names, since observation indices can change when a readout updates.
         let prior = request.history.reversed().prefix { step in
@@ -108,7 +119,10 @@ struct LiveSol: ActionModel {
             let task = Task {
                 do {
                     let start = ProcessInfo.processInfo.systemUptime
-                    let (data, response) = try await session.data(for: makeRequest(request), delegate: NoRedirects())
+                    let value = try makeRequest(request)
+                    try Task.checkCancellation()
+                    if let frames, !frames.ready { throw CancellationError() }
+                    let (data, response) = try await session.data(for: value, delegate: NoRedirects())
                     try Task.checkCancellation()
                     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                         throw ActionModelError.http(status: (response as? HTTPURLResponse)?.statusCode ?? 0,

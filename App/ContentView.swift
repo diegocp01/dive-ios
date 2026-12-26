@@ -70,6 +70,9 @@ struct ContentView: View {
                     if !session.liveProgress.isEmpty {
                         Text(session.liveProgress).font(.footnote.weight(.medium)).foregroundStyle(mint)
                     }
+                    if !session.liveTiming.isEmpty && (!active || session.live != nil) {
+                        Text(session.liveTiming).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                     if !session.lastReply.isEmpty {
                         Text(session.lastReply).font(.callout).foregroundStyle(mint)
                     }

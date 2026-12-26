@@ -95,7 +95,7 @@ struct LiveTurns {
     private var seen = Set<String>()
     private var invalidated = false
     private var end = -1
-    private var lastInput = -Double.infinity
+    private(set) var lastInput = -Double.infinity
     private(set) var input = ""
     private(set) var output = ""
     private(set) var previousReply = ""
@@ -146,15 +146,30 @@ struct LiveTurns {
                 "stop sharing", "stop live", "end live"].contains { words == $0 || words.hasSuffix(" " + $0) }
     }
 
+    private func matches(_ item: Pending, now: TimeInterval) -> Bool {
+        !invalidated && now - item.received < 4 && now - lastInput < 3.5 &&
+            abs(item.offset - end) <= 3000 && end <= item.offset + 750 &&
+            !stopRequested && !input.isEmpty && input.count <= 1500
+    }
+
+    /// A tentative match permits only local reads. The final request must
+    /// independently match the exact delegation id and complete utterance.
+    func preparation(now: TimeInterval) -> Request? {
+        guard let pending, matches(pending, now: now), now - lastInput >= 0.12 else { return nil }
+        return Request(id: pending.id, text: input.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     /// Wait briefly for trailing fragments, then consume exactly once. An empty
     /// result tells the speaker to ask again instead of acting on stale context.
     mutating func take(now: TimeInterval) -> Request? {
-        guard let pending, now - pending.received >= 0.75 else { return nil }
+        guard let pending else { return nil }
+        // Count silence that elapsed before the delegation arrived. Retain
+        // the longer guard if transcription is behind the audio offset.
+        let lagging = end < pending.offset - 250
+        guard now - pending.received >= (lagging ? 0.75 : 0.25) else { return nil }
         if now - pending.received < 4 && (input.isEmpty || now - lastInput < 0.6) { return nil }
         defer { self.pending = nil; input = "" }
-        let valid = !invalidated && now - pending.received < 4 && now - lastInput < 3.5 &&
-            abs(pending.offset - end) <= 3000 && end <= pending.offset + 750 &&
-            !stopRequested && input.count <= 1500
+        let valid = matches(pending, now: now)
         return Request(id: pending.id, text: valid ? input.trimmingCharacters(in: .whitespacesAndNewlines) : "")
     }
 }

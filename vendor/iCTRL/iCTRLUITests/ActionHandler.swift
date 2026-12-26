@@ -1825,8 +1825,13 @@ class ActionHandler {
     /// Dive asks XCTest to resolve the control on its own display. Never
     /// translate a frame between displays or retry an uncertain tap.
     private func tapNamedControl(_ params: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
+        let allowed: [String: XCUIElement.ElementType] = [
+            "Key": .key, "Button": .button, "Cell": .cell, "Link": .link, "Tab": .tab,
+            "MenuItem": .menuItem, "MenuButton": .menuButton, "ToolbarButton": .toolbarButton,
+            "PopUpButton": .popUpButton, "DisclosureTriangle": .disclosureTriangle
+        ]
         guard let bid = params?["bundle_id"]?.stringValue, !bid.isEmpty, bid != "com.apple.springboard",
-              let kind = params?["element_kind"]?.stringValue, kind == "Key" || kind == "Button",
+              let kind = params?["element_kind"]?.stringValue, let type = allowed[kind],
               let label = params?["label"]?.stringValue, let id = params?["identifier"]?.stringValue,
               !label.isEmpty || !id.isEmpty else { return (nil, .serverError("Invalid named control.")) }
         guard !LockStateMonitor.shared().isLocked, resolveForegroundBundleId() == bid else {
@@ -1836,7 +1841,7 @@ class ActionHandler {
         let raised = ObjCException.catching {
             let target = XCUIApplication(bundleIdentifier: bid)
             let predicate = NSPredicate(format: "label == %@ AND identifier == %@", label, id)
-            let matches = target.descendants(matching: kind == "Key" ? .key : .button).matching(predicate)
+            let matches = target.descendants(matching: type).matching(predicate)
             guard matches.count == 1 else { return }
             let control = matches.firstMatch
             guard control.safeIsHittable, target.state == .runningForeground,

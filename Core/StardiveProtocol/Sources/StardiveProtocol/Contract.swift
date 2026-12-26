@@ -26,6 +26,16 @@ public struct ScreenElement: Sendable, Equatable, Codable {
     public var width: Double
     public var height: Double
 
+    /// Non-editable controls for which the helper can re-resolve the
+    /// exact type, accessibility label and identifier without coordinates.
+    public var supportsNamedTap: Bool {
+        switch kind {
+        case "Key", "Button", "Cell", "Link", "Tab", "MenuItem", "MenuButton",
+             "ToolbarButton", "PopUpButton", "DisclosureTriangle": true
+        default: false
+        }
+    }
+
     public var centerX: Double { x + width / 2 }
     public var centerY: Double { y + height / 2 }
 

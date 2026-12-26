@@ -496,3 +496,122 @@ extension LiveTests {
         XCTAssertTrue(turns.previousReply.isEmpty)
     }
 }
+
+extension LiveTests {
+    func testCompoundLaunchRecognizesOnlyExplicitFirstStep() {
+        XCTAssertEqual(LiveLaunch.firstStep(in: "Open Clock, go to Stopwatch, then open Timers."), "clock")
+        XCTAssertEqual(LiveLaunch.firstStep(in: "Please open My Notes and then find a file"), "my notes")
+        XCTAssertEqual(LiveLaunch.firstStep(in: "Go to Photos and show the albums"), "photos")
+        for words in ["Do not open Clock and start over", "If I open Maps, what happens?", "Open Maps", "Open Clock and cancel that", "How do I open Clock, then select a tab?"] {
+            XCTAssertNil(LiveLaunch.firstStep(in: words))
+        }
+    }
+
+    func testCompoundRequestKeepsOriginalGoalAndVerifiedLaunch() async throws {
+        struct CheckPlan: ActionModel {
+            let name = "check"
+            func actions(for request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+                XCTAssertEqual(request.instruction, "Open Example, then tap Next")
+                XCTAssertEqual(request.history.first?.action, .open(app: "example"))
+                XCTAssertEqual(request.history.first?.outcome, "verified in foreground")
+                return OfflinePlanner().actions(for: request)
+            }
+        }
+        let model = LiveControlModel(planner: CheckPlan())
+        model.recordLaunch(name: "example", bundleID: keypad.appBundleID)
+        var request = ModelRequest(instruction: "Open Example, then tap Next", observation: keypad)
+        for try await item in model.actions(for: request) {
+            XCTAssertEqual(item, .action(.done(summary: "planner")))
+        }
+        request.observation.appBundleID = "different"
+        for try await item in model.actions(for: request) {
+            if case .action(let action) = item {
+                XCTAssertEqual(action, .done(summary: "The foreground app changed. Stopped before continuing."))
+            }
+        }
+    }
+}
+
+extension LiveTests {
+    func testOverlapUsesExistingSilenceButStillWaitsForTrailingWords() throws {
+        var turns = LiveTurns()
+        turns.append(try event(#"{"type":"session.input_transcript.delta","delta":"Open Clock","start_ms":500,"end_ms":1800}"#), now: 1)
+        XCTAssertNil(turns.preparation(now: 1.5))
+        XCTAssertTrue(turns.accept(try delegation, now: 1.6))
+        XCTAssertEqual(turns.preparation(now: 1.61)?.text, "Open Clock")
+        XCTAssertNil(turns.take(now: 1.8))
+        XCTAssertEqual(turns.take(now: 1.86)?.text, "Open Clock")
+
+        var amended = LiveTurns()
+        amended.append(try event(#"{"type":"session.input_transcript.delta","delta":"Tap","start_ms":500,"end_ms":1300}"#), now: 1)
+        XCTAssertTrue(amended.accept(try delegation, now: 1.3))
+        let provisional = amended.preparation(now: 1.5)
+        XCTAssertNil(amended.take(now: 1.7))
+        amended.append(try event(#"{"type":"session.input_transcript.delta","delta":" Next","start_ms":1300,"end_ms":1800}"#), now: 1.75)
+        XCTAssertNil(amended.take(now: 2.1))
+        let final = amended.take(now: 2.4)
+        XCTAssertNotEqual(provisional, final)
+        XCTAssertEqual(final?.text, "Tap Next")
+    }
+
+    func testPreparingCannotActAndDoesNotAuthorizeChangedControl() async throws {
+        let phone = NamedPhone(keypad)
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Tap Next")
+        await lease.prepare()
+        XCTAssertEqual(lease.sentActions, 0)
+        let old = try await lease.observe(includeImage: true)
+        var changed = keypad
+        changed.elements.removeLast()
+        await phone.change(changed)
+        do { try await lease.perform(.tap(element: 11), decidedFrom: old); XCTFail() }
+        catch is LivePhone.ChangedScreen {}
+        let count = await phone.taps.count
+        XCTAssertEqual(count, 0)
+    }
+
+    func testGeneralNavigationControlsAndNoRawVideoCoordinates() async throws {
+        for kind in ["Link", "Tab", "MenuItem", "Cell", "DisclosureTriangle"] {
+            var screen = keypad
+            screen.elements[11].kind = kind
+            let phone = NamedPhone(screen)
+            let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Tap Next")
+            let controls = try await lease.observe(includeImage: true)
+            try await lease.perform(.tap(element: 11), decidedFrom: controls)
+            let received = await phone.taps.first
+            XCTAssertEqual(received?.kind, kind)
+            XCTAssertEqual(lease.sentActions, 1)
+        }
+    }
+
+    func testPlanningImageNeverOutlivesPauseOrLayoutChange() throws {
+        let frames = LiveFrames()
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 100, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let frame = try XCTUnwrap(buffer)
+        let started = Date()
+        frames.store(frame)
+        XCTAssertNotNil(frames.referenceImage(since: started))
+        XCTAssertNil(frames.referenceImage(since: Date.distantFuture))
+        XCTAssertTrue(frames.next(now: 1) === frame)
+        frames.pause()
+        XCTAssertNil(frames.referenceImage(since: started))
+        frames.store(frame, content: CGSize(width: 64, height: 100))
+        frames.store(frame, content: CGSize(width: 64, height: 44))
+        XCTAssertNil(frames.referenceImage(since: started))
+    }
+}
+
+extension LiveTests {
+    func testLatencyOnlyCountsConfirmedInputAndStartsAfterTranscript() async throws {
+        let phone = NamedPhone(keypad)
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Tap Next")
+        let end = ProcessInfo.processInfo.systemUptime
+        await lease.prepare()
+        XCTAssertNil(lease.elapsedFromTranscript(end))
+        let screen = try await lease.observe(includeImage: true)
+        try await lease.perform(.tap(element: 11), decidedFrom: screen)
+        let delay = try XCTUnwrap(lease.elapsedFromTranscript(end))
+        XCTAssertGreaterThanOrEqual(delay, 0)
+        XCTAssertNil(lease.elapsedFromTranscript(.infinity))
+    }
+}

@@ -111,10 +111,10 @@ struct RPCMethodRegistry {
         ),
         RPCMethodDef(
             name: "tap_named_control",
-            description: "Dive addition. Tap a unique hittable key or button in the foreground app using XCTest.",
+            description: "Dive addition. Tap a unique hittable named control in the foreground app using XCTest.",
             params: [
                 RPCParamDef(name: "bundle_id", type: "string", required: true, description: "Expected foreground app"),
-                RPCParamDef(name: "element_kind", type: "string", required: true, description: "Key or Button"),
+                RPCParamDef(name: "element_kind", type: "string", required: true, description: "Exact control type such as Button, Key, Tab or Link"),
                 RPCParamDef(name: "label", type: "string", required: true, description: "Exact accessibility label"),
                 RPCParamDef(name: "identifier", type: "string", required: true, description: "Exact accessibility identifier"),
             ],

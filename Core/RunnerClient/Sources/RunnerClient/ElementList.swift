@@ -31,13 +31,13 @@ enum ElementList {
         return bounds
     }
 
-    /// Keep the visible content and recover only real, in-window keys and
-    /// buttons. Never expose offscreen text or inferred keys to this path.
+    /// Keep the visible content and recover only real, in-window
+    /// controls. Never expose offscreen text or inferred keys to this path.
     static func namedElements(visible: [PageNode], full: [PageNode], window: Frame) -> [ScreenElement] {
         let original = elements(from: visible, screen: window, inferKeys: false)
         var result = original
         for control in elements(from: full, screen: window, inferKeys: false) {
-            guard control.kind == "Key" || control.kind == "Button",
+            guard control.supportsNamedTap,
                   !original.contains(where: { $0.kind == control.kind && $0.label == control.label &&
                       $0.identifier == control.identifier && Frame(of: $0) == Frame(of: control) }) else { continue }
             var added = control

@@ -7,12 +7,25 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
     private let planner: any ActionModel
     private let lock = NSLock()
     private var proposedTap = false
+    private var launch: (name: String, bundleID: String)?
+
+    func recordLaunch(name: String, bundleID: String) {
+        lock.withLock { launch = (name, bundleID) }
+    }
 
     init(planner: any ActionModel) { self.planner = planner }
     var name: String { planner.name }
 
     func actions(for request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
         guard !request.sentenceUnfinished else { return planner.actions(for: request) }
+        if let launch = lock.withLock({ launch }) {
+            guard !request.history.isEmpty || (!launch.bundleID.isEmpty && launch.bundleID == request.observation.appBundleID) else {
+                return Self.emit(.done(summary: "The foreground app changed. Stopped before continuing."))
+            }
+            var next = request
+            next.history.insert(.init(action: .open(app: launch.name), outcome: "verified in foreground"), at: 0)
+            return planner.actions(for: next)
+        }
         if lock.withLock({ proposedTap }) {
             // A second look must never repeat a one-tap request, even if
             // the target is still present and the display hasn't changed.
@@ -56,7 +69,7 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
     }
 
     static func unique(_ target: ScreenElement, on screen: Observation) -> Bool {
-        guard canUseControls(on: screen), ["Key", "Button"].contains(target.kind),
+        guard canUseControls(on: screen), target.supportsNamedTap,
               !target.label.isEmpty || !target.identifier.isEmpty else { return false }
         return screen.elements.filter {
             $0.kind == target.kind && $0.identifier == target.identifier && $0.label == target.label
@@ -74,7 +87,7 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
         guard canUseControls(on: screen) else {
             return .done(summary: "Please complete secure input by hand.")
         }
-        let controls = screen.elements.filter { $0.kind == "Key" || $0.kind == "Button" }
+        let controls = screen.elements.filter(\.supportsNamedTap)
         let matches = controls.filter { element in
             let label = element.label.lowercased()
             guard let digit, digits.indices.contains(digit) else { return label == target }

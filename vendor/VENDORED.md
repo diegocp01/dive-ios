@@ -23,7 +23,7 @@ diff -ru -x .git /tmp/iCTRL vendor/iCTRL
 ## `tap_named_control`
 
 Dive adds this method to OpenMinis iCTRL in ActionHandler.swift, iCTRLUITests.swift,
-RPCMethod.swift and JSONRPCServer.swift. It resolves one hittable button or key
+RPCMethod.swift and JSONRPCServer.swift. It resolves a single hittable key, button, tab, cell, link or menu control
 in the unlocked foreground app and uses XCTest to tap it without point conversion.
 
 ## `tap_points`

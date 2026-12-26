@@ -75,6 +75,7 @@ final class SessionController: ObservableObject {
     }
 
     @Published private(set) var liveProgress = ""
+    @Published private(set) var liveTiming = ""
     @Published private(set) var live: LiveCall?
     private let mic = MicCapture()
     private var appleSpeech: SpeechPipeline?
@@ -222,6 +223,7 @@ final class SessionController: ObservableObject {
         isStarting = true
         defer { startup = nil; isStarting = false }
         problem = ""
+        liveTiming = ""
         label = "Preparing Live"
         let startup = Task { [self] in
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
@@ -236,6 +238,10 @@ final class SessionController: ObservableObject {
             }
             let call = LiveCall(key: key, phone: runner)
             live = call
+            call.timing = { [weak self, weak call] value in
+                guard let self, let call, self.live === call else { return }
+                self.liveTiming = value
+            }
             call.progress = { [weak self, weak call] progress in
                 guard let self, let call, self.live === call else { return }
                 self.liveProgress = progress

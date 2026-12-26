@@ -12,7 +12,11 @@ final class LiveFrames: NSObject, @unchecked Sendable {
     private var changed = false
     private var pausedAt: TimeInterval?
     private var dimensions: (Int, Int)?
+    private var contentSize: CGSize?
+    private var resizedAt = Date.distantPast
     private var generation = 0
+
+    func layoutChanged(since date: Date) -> Bool { lock.withLock { resizedAt > date } }
     private static let grace: TimeInterval = 3
 
     // App switches can temporarily suspend display output. Release the old
@@ -43,7 +47,7 @@ final class LiveFrames: NSObject, @unchecked Sendable {
 
     var failure: LiveFailure? { lock.withLock { stopped } }
 
-    func store(_ frame: CVPixelBuffer, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func store(_ frame: CVPixelBuffer, content: CGSize? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard RTCCVPixelBuffer.supportedPixelFormats().contains(NSNumber(value: CVPixelBufferGetPixelFormatType(frame)))
         else { invalidate(); return }
         lock.withLock {
@@ -53,11 +57,15 @@ final class LiveFrames: NSObject, @unchecked Sendable {
                 return
             }
             let size = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame))
-            if let dimensions, dimensions != size {
-                stopped = .resize
-                self.latest = nil
-                return
+            // A fold or rotation can change the active content rectangle
+            // even if the encoder continues receiving fixed-size buffers.
+            let area = content.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+            if let dimensions, dimensions != size || (area != nil && contentSize != nil && area != contentSize) {
+                generation += 1
+                resizedAt = Date()
+                latest = nil
             }
+            if let area { contentSize = area }
             dimensions = size
             pausedAt = nil
             latest = frame
@@ -95,7 +103,9 @@ extension LiveFrames: SCStreamOutput, SCStreamDelegate {
             }
         }
         guard sample.isValid, let frame = sample.imageBuffer else { return }
-        store(frame)
+        let rect = (info?.first?[.contentRect] as? CGRect) ??
+            (info?.first?[.contentRect] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+        store(frame, content: rect?.integral.size)
     }
 }
 

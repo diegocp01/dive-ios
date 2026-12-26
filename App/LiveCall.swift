@@ -109,7 +109,8 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     private let instruction: String
     private enum Route { case undecided, named, visual, controls }
     private var route = Route.undecided
-    private var attempted = false
+    private var dispatchBlocked = false
+    private var lastNamed: (element: ScreenElement, screen: Observation)?
 
     init(_ phone: any PhoneControl & LiveLockChecking, frames: LiveFrames, instruction: String = "") {
         self.instruction = instruction
@@ -169,8 +170,9 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         if !includeImage && (mode == .named || mode == .controls) {
             return try await readNamed(revision)
         }
-        if includeImage, mode == .controls { return try await controlsOnly(revision) }
-        if includeImage, mode != .visual, phone is any LiveNamedTapping,
+        // A fresh planning pass can regain normal visual support on a
+        // different display or in a new app. Never reuse a previous size.
+        if includeImage, (mode == .undecided || mode == .named), phone is any LiveNamedTapping,
            LiveControlModel.command(instruction) != nil {
             let controls = try await readNamed(revision)
             let hasMatch = selection(on: controls) != nil
@@ -185,10 +187,11 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             let screen = try await phone.observe(includeImage: includeImage)
             guard frames.revision == revision else { throw ChangedScreen() }
             try check()
+            if includeImage && screen.jpeg != nil { lock.withLock { route = .visual } }
             return screen
         } catch let error as RunnerError where error == .displayMismatch && includeImage && phone is any LiveNamedTapping {
             // Discard the incompatible observation. Only a fresh, numbered
-            // list can guide the planner now. No point gestures in this lease.
+            // list can guide the planner now. No points from this observation.
             try await checkUnlock()
             return try await controlsOnly(revision)
         }
@@ -217,32 +220,54 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         try check()
         guard let revision = frames.revision else { throw ChangedScreen() }
         let mode = lock.withLock { route }
+        if frames.layoutChanged(since: old.capturedAt) || (mode == .visual && old.jpeg == nil && old.width > 0) {
+            throw LayoutChangedBeforeDispatch()
+        }
         let named = mode == .named || mode == .controls
         if named {
-            guard case .tap = action, old.jpeg == nil else { throw ChangedScreen() }
+            guard old.jpeg == nil else { throw LayoutChangedBeforeDispatch() }
+            switch action {
+            case .tap: break
+            case .open where mode == .controls: break
+            default: throw ChangedScreen()
+            }
         }
         var target: ScreenElement?
+        var checked: Observation?
         switch action {
         case .home, .wait: break
         case .swipe where old.width == 0: break // Local paging, no screen target.
         default:
             let current = try await observe(includeImage: false)
             guard !old.appBundleID.isEmpty, current.appBundleID == old.appBundleID,
-                  current.width == old.width, current.height == old.height,
                   current.keyboardVisible == old.keyboardVisible else { throw ChangedScreen() }
+            guard current.width == old.width, current.height == old.height else {
+                if mode == .controls || mode == .visual { throw LayoutChangedBeforeDispatch() }
+                throw ChangedScreen()
+            }
             switch action {
             case .tap(let index):
-                guard let element = old.element(index), current.element(index) == element else { throw ChangedScreen() }
+                guard let element = old.element(index) else { throw ChangedScreen() }
                 if named {
                     guard LiveControlModel.unique(element, on: old), LiveControlModel.unique(element, on: current) else {
                         throw ChangedScreen()
                     }
                     if mode == .named {
-                        guard selection(on: old) == action, selection(on: current) == action else { throw ChangedScreen() }
-                    } else {
-                        guard old.elements == current.elements else { throw ChangedScreen() }
+                        guard current.element(index) == element, selection(on: old) == action,
+                              selection(on: current) == action else { throw ChangedScreen() }
+                    } else if old.elements != current.elements {
+                        // An earlier key may update the display and renumber
+                        // controls. Only continue on the same stable key grid.
+                        guard let prior = lock.withLock({ lastNamed }), prior.element.kind == "Key",
+                              prior.screen.appBundleID == old.appBundleID, element.kind == "Key",
+                              Self.stableGrid(old, current, target: element) else { throw ChangedScreen() }
                     }
                     target = element
+                    checked = current
+                } else if current.element(index) != element { throw ChangedScreen() }
+            case .open where named:
+                guard old.elements == current.elements, LiveControlModel.canUseControls(on: current) else {
+                    throw ChangedScreen()
                 }
             case .tapPoint, .gesture, .type, .enter:
                 guard current.elements == old.elements else { throw ChangedScreen() }
@@ -251,18 +276,45 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         }
         try await checkUnlock()
         guard frames.revision == revision else { throw ChangedScreen() }
+        if named, case .open(let app) = action {
+            guard try await tryLaunch("Open " + app) == true else { throw ChangedScreen() }
+            return
+        }
         if named {
-            guard let target, let native = phone as? any LiveNamedTapping else { throw ChangedScreen() }
+            guard let target, let checked, let native = phone as? any LiveNamedTapping else { throw ChangedScreen() }
             try lock.withLock {
-                guard !attempted, !revoked else { throw CancellationError() }
-                attempted = true
+                guard !dispatchBlocked, !revoked else { throw CancellationError() }
+                if let lastNamed, lastNamed.screen.appBundleID == checked.appBundleID,
+                   lastNamed.screen.elements == checked.elements,
+                   lastNamed.element.kind == target.kind, lastNamed.element.identifier == target.identifier,
+                   lastNamed.element.label == target.label { throw CancellationError() }
+                dispatchBlocked = true
             }
+            // A thrown RPC may already have dispatched its event. Only
+            // acknowledge progress and allow a next step on success.
             try await native.tapNamed(target, in: old.appBundleID)
+            lock.withLock {
+                lastNamed = (target, checked)
+                dispatchBlocked = mode == .named
+            }
         } else {
             try await phone.perform(action, decidedFrom: old)
         }
         if case .wait = action { return }
         lock.withLock { sent += 1 }
+    }
+
+    private static func stableGrid(_ old: Observation, _ fresh: Observation, target: ScreenElement) -> Bool {
+        func grid(_ screen: Observation) -> Set<[Double]> {
+            Set(screen.elements.filter { $0.kind == "Key" }.map { [$0.x, $0.y, $0.width, $0.height] })
+        }
+        let keys = grid(old)
+        guard keys.count >= 2, keys == grid(fresh) else { return false }
+        return fresh.elements.contains { candidate in
+            var renumbered = candidate
+            renumbered.index = target.index
+            return renumbered == target
+        }
     }
 
     struct ChangedScreen: LocalizedError {

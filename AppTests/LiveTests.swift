@@ -1,4 +1,5 @@
 import XCTest
+import AgentLoop
 import CoreVideo
 import RunnerClient
 import StardiveProtocol
@@ -60,7 +61,7 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(turns.take(now: 2.6)?.text, "")
     }
 
-    func testOnlyNewestFrameSurvivesAndResizeStopsSharing() throws {
+    func testOnlyNewestFrameSurvivesAcrossResizes() throws {
         let frames = LiveFrames()
         func make(_ width: Int) throws -> CVPixelBuffer {
             var buffer: CVPixelBuffer?
@@ -73,9 +74,12 @@ final class LiveTests: XCTestCase {
         XCTAssertTrue(frames.next(now: 1) === current)
         XCTAssertNil(frames.next(now: 1.3))
         XCTAssertTrue(frames.next(now: 2) === current)
-        frames.store(try make(70))
-        XCTAssertFalse(frames.valid)
-        XCTAssertNil(frames.next(now: 3))
+        let revision = frames.revision
+        let next = try make(70)
+        frames.store(next)
+        XCTAssertTrue(frames.valid)
+        XCTAssertNotEqual(frames.revision, revision)
+        XCTAssertTrue(frames.next(now: 3) === next)
     }
 
     func testScreenSwitchRequiresFreshPixelsAndBlocksGestures() async throws {
@@ -237,16 +241,23 @@ private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping {
     func useMismatch() { failure = .displayMismatch }
     var taps = [ScreenElement]()
     var pointActions = 0
+    var failDispatch = false
+    func failNext() { failDispatch = true }
     init(_ screen: Observation) { self.screen = screen }
     func change(_ value: Observation) { screen = value }
     func liveLockState() async throws -> Bool? { false }
     func observe(includeImage: Bool) async throws -> Observation {
         if includeImage { throw failure }
+        screen.capturedAt = Date()
         return screen
     }
     func tapNamed(_ element: ScreenElement, in bundleID: String) async throws {
         guard bundleID == screen.appBundleID else { throw CancellationError() }
         taps.append(element)
+        if failDispatch { throw RunnerError.timeout(method: "tap_named_control", seconds: 1) }
+        if element.kind == "Key", let index = screen.elements.firstIndex(where: { $0.kind == "StaticText" }) {
+            screen.elements[index].label += element.label
+        }
     }
     func perform(_ action: Action, decidedFrom observation: Observation) async throws { pointActions += 1 }
 }
@@ -359,6 +370,79 @@ extension LiveTests {
         other.keyboardVisible = true
         await phone.change(other)
         do { _ = try await lease.observe(includeImage: true); XCTFail() } catch is LivePhone.ChangedScreen {}
+        XCTAssertEqual(lease.sentActions, 0)
+    }
+}
+
+private struct SequencePlanner: ActionModel {
+    let name = "sequence"
+    func actions(for request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+        AsyncThrowingStream { stream in
+            if request.history.isEmpty {
+                for index in [5, 12, 7, 13] { stream.yield(.action(.tap(element: index))) }
+            } else {
+                stream.yield(.action(.done(summary: "checked")))
+            }
+            stream.finish()
+        }
+    }
+}
+
+extension LiveTests {
+    func testOneDelegationPerformsOrderedKeysWithChangingDisplay() async throws {
+        var screen = keypad
+        screen.elements.append(.init(index: 12, kind: "Key", label: "Multiply", x: 150, y: 250, width: 60, height: 40))
+        screen.elements.append(.init(index: 13, kind: "Key", label: "Equals", x: 150, y: 300, width: 60, height: 40))
+        let phone = NamedPhone(screen)
+        await phone.useMismatch()
+        let speech = "Multiply five by seven and tell me the result"
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: speech)
+        var config = AgentLoopConfig(maxActions: 6, maxModelCalls: 3, startsWhileSpeaking: false, maxTapsTogether: 1)
+        config.manualCommit = true
+        config.verifyActions = true
+        config.compareScreens = true
+        let loop = AgentLoop(phone: lease, model: LiveControlModel(planner: SequencePlanner()), config: config)
+        await loop.handle(utterance: speech)
+        for await status in loop.statuses {
+            if status.phase == .done || status.phase == .error {
+                XCTAssertEqual(status.phase, .done, status.detail)
+                break
+            }
+        }
+        await loop.stop()
+        let keys = await phone.taps.map(\.label)
+        XCTAssertEqual(keys, ["5", "Multiply", "7", "Equals"])
+        XCTAssertEqual(lease.sentActions, 4)
+    }
+
+    func testFoldRejectsPreFoldTargetEvenWithSameBufferSize() async throws {
+        let phone = NamedPhone(keypad)
+        let frames = LiveFrames()
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 60, 100, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let frame = try XCTUnwrap(buffer)
+        frames.store(frame, content: CGSize(width: 60, height: 100))
+        let lease = LivePhone(phone, frames: frames, instruction: "Tap seven")
+        let before = try await lease.observe(includeImage: true)
+        frames.store(frame, content: CGSize(width: 60, height: 44))
+        do { try await lease.perform(.tap(element: 7), decidedFrom: before); XCTFail() }
+        catch is LayoutChangedBeforeDispatch {}
+        XCTAssertEqual(lease.sentActions, 0)
+        let fresh = try await lease.observe(includeImage: true)
+        try await lease.perform(.tap(element: 7), decidedFrom: fresh)
+        XCTAssertEqual(lease.sentActions, 1)
+    }
+
+    func testUnacknowledgedDispatchBlocksRemainingPlan() async throws {
+        let phone = NamedPhone(keypad)
+        await phone.useMismatch()
+        await phone.failNext()
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Enter 57")
+        let screen = try await lease.observe(includeImage: true)
+        do { try await lease.perform(.tap(element: 5), decidedFrom: screen); XCTFail() } catch RunnerError.timeout {}
+        do { try await lease.perform(.tap(element: 7), decidedFrom: screen); XCTFail() } catch is CancellationError {}
+        let count = await phone.taps.count
+        XCTAssertEqual(count, 1)
         XCTAssertEqual(lease.sentActions, 0)
     }
 }

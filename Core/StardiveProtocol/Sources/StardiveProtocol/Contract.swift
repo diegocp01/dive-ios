@@ -278,3 +278,9 @@ public struct AgentStatus: Sendable, Equatable {
         self.countdown = countdown
     }
 }
+
+/// A layout transition invalidated an observation before any input was
+/// dispatched. Re-observe instead of retrying the old gesture.
+public struct LayoutChangedBeforeDispatch: Error, Sendable {
+    public init() {}
+}

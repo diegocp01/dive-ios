@@ -1,12 +1,11 @@
 import Foundation
 
 enum LiveFailure: Error, LocalizedError {
-    case pauseTimeout, resize
+    case pauseTimeout
     case connection, video, access, limit, capture, timeout, unavailable, locked, unknownLock
     var errorDescription: String? {
         switch self {
         case .pauseTimeout: "Screen capture stayed paused for three seconds. Start Live again."
-        case .resize: "The display size changed. Start Live again."
         case .locked: "Dive Touch reported a locked phone. Sharing stopped. Unlock it and check the link again."
         case .unknownLock: "Dive Touch couldn't verify lock state. Reopen Dive Touch and check the link."
         case .connection: "Live disconnected. Check your network and try again."
@@ -32,7 +31,9 @@ enum LiveAPI {
         request to operate the phone, including conversational requests to take the user
         to an app, delegate to the client immediately, once per complete command. Do not
         give manual steps instead. Each new spoken request after switching apps needs its
-        own delegation. This includes pressing a visible key, entering a digit or tapping
+        own delegation. For a spoken sequence, wait for the whole instruction and
+        delegate it once, including every requested step. Wait for the final phone
+        report before answering. Do not split the task or ask for each step. This includes pressing a visible key, entering a digit or tapping
         a named control. Delegate even when the video is unclear. The client checks the
         current controls and actual lock state before acting.
         Never guess lock state from video, a dark screen, a clock, or missing frames.

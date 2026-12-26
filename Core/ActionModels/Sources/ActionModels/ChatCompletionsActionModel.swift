@@ -137,9 +137,15 @@ public struct ChatCompletionsActionModel: ActionModel {
         if configuration.checksLockBeforeObservation && request.observation.jpeg == nil {
             instructions += """
 
-            Only the accessibility list is available. For this request you can issue one
-            tap <n> on a unique visible Button or Key, or finish with done. Do not use
-            coordinates. If a tap was already sent, finish without retrying it.
+            Only the numbered accessibility list is available. Use open for a named app
+            and tap <n> for a unique Key or Button. Never use coordinates. Complete
+            every requested step in order. For a stable keypad emit the full sequence
+            of known key taps on separate lines, including the final operation when
+            required. The client checks each target again. For navigation or changing
+            controls, stop the batch and inspect the next list before continuing.
+            Use the original instruction and action history to resume where you left
+            off. Do not repeat completed steps. When the result is visible, report it.
+            If the result is absent from the list, ask Live to read the shared display.
             """
         }
         var body: [String: JSONValue] = [

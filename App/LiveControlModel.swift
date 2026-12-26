@@ -47,6 +47,22 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
         return (String(match.2), ["put", "put in", "enter"].contains(String(match.1)))
     }
 
+    static func canUseControls(on screen: Observation) -> Bool {
+        let sensitive = #/\b(passcode|password|verification code|security code|one.time code|pin|unlock|sign in)\b/#
+        return !screen.appBundleID.isEmpty && screen.appBundleID != "com.apple.springboard" &&
+            !screen.keyboardVisible && !screen.elements.contains {
+                $0.kind == "SecureTextField" || $0.label.lowercased().contains(sensitive)
+            }
+    }
+
+    static func unique(_ target: ScreenElement, on screen: Observation) -> Bool {
+        guard canUseControls(on: screen), ["Key", "Button"].contains(target.kind),
+              !target.label.isEmpty || !target.identifier.isEmpty else { return false }
+        return screen.elements.filter {
+            $0.kind == target.kind && $0.identifier == target.identifier && $0.label == target.label
+        }.count == 1
+    }
+
     static func selection(for request: ModelRequest) -> Action? {
         let screen = request.observation
         guard let (target, entry) = command(request.instruction) else { return nil }
@@ -54,10 +70,8 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
         let number = target.replacing(#/^(?:the )?(?:number|digit) /#, with: "")
         let digit = digits.firstIndex(of: number) ?? (number.count == 1 ? Int(number) : nil)
         guard !entry || digit != nil else { return nil }
-        guard !screen.appBundleID.isEmpty, screen.appBundleID != "com.apple.springboard",
-              !screen.keyboardVisible else { return nil }
-        let sensitive = #/\b(passcode|password|verification code|security code|one.time code|pin|unlock|sign in)\b/#
-        if screen.elements.contains(where: { $0.kind == "SecureTextField" || $0.label.lowercased().contains(sensitive) }) {
+        guard !screen.keyboardVisible else { return nil }
+        guard canUseControls(on: screen) else {
             return .done(summary: "Please complete secure input by hand.")
         }
         let controls = screen.elements.filter { $0.kind == "Key" || $0.kind == "Button" }

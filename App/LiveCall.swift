@@ -102,7 +102,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     private let frames: LiveFrames
 
     private let instruction: String
-    private enum Route { case undecided, named, visual }
+    private enum Route { case undecided, named, visual, controls }
     private var route = Route.undecided
     private var attempted = false
 
@@ -160,7 +160,9 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         guard let revision = frames.revision else { throw ChangedScreen() }
         // A named control can be resolved entirely by XCTest. Keep the
         // screenshot geometry check for every visual planning request.
-        if includeImage, lock.withLock({ route != .visual }), phone is any LiveNamedTapping,
+        let mode = lock.withLock { route }
+        if includeImage, mode == .controls { return try await controlsOnly(revision) }
+        if includeImage, mode != .visual, phone is any LiveNamedTapping,
            LiveControlModel.command(instruction) != nil {
             let controls = try await phone.observe(includeImage: false)
             try check()
@@ -173,9 +175,25 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             if named { return controls }
             try await checkUnlock()
         }
-        let screen = try await phone.observe(includeImage: includeImage)
-        guard frames.revision == revision else { throw ChangedScreen() }
+        do {
+            let screen = try await phone.observe(includeImage: includeImage)
+            guard frames.revision == revision else { throw ChangedScreen() }
+            try check()
+            return screen
+        } catch let error as RunnerError where error == .displayMismatch && includeImage && phone is any LiveNamedTapping {
+            // Discard the incompatible observation. Only a fresh, numbered
+            // list can guide the planner now. No point gestures in this lease.
+            try await checkUnlock()
+            return try await controlsOnly(revision)
+        }
+    }
+
+    private func controlsOnly(_ revision: Int) async throws -> Observation {
+        let screen = try await phone.observe(includeImage: false)
         try check()
+        guard frames.revision == revision, screen.jpeg == nil,
+              LiveControlModel.canUseControls(on: screen), !screen.elements.isEmpty else { throw ChangedScreen() }
+        lock.withLock { route = .controls }
         return screen
     }
 
@@ -186,8 +204,11 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     func perform(_ action: Action, decidedFrom old: Observation) async throws {
         try check()
         guard let revision = frames.revision else { throw ChangedScreen() }
-        let named = lock.withLock { route == .named }
-        if named && !action.isTap { throw ChangedScreen() }
+        let mode = lock.withLock { route }
+        let named = mode == .named || mode == .controls
+        if named {
+            guard case .tap = action, old.jpeg == nil else { throw ChangedScreen() }
+        }
         var target: ScreenElement?
         switch action {
         case .home, .wait: break
@@ -201,7 +222,14 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             case .tap(let index):
                 guard let element = old.element(index), current.element(index) == element else { throw ChangedScreen() }
                 if named {
-                    guard selection(on: old) == action, selection(on: current) == action else { throw ChangedScreen() }
+                    guard LiveControlModel.unique(element, on: old), LiveControlModel.unique(element, on: current) else {
+                        throw ChangedScreen()
+                    }
+                    if mode == .named {
+                        guard selection(on: old) == action, selection(on: current) == action else { throw ChangedScreen() }
+                    } else {
+                        guard old.elements == current.elements else { throw ChangedScreen() }
+                    }
                     target = element
                 }
             case .tapPoint, .gesture, .type, .enter:

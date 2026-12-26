@@ -233,13 +233,15 @@ private struct OfflinePlanner: ActionModel {
 
 private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping {
     var screen: Observation
+    var failure = RunnerError.invalidResponse("dimensions disagree")
+    func useMismatch() { failure = .displayMismatch }
     var taps = [ScreenElement]()
     var pointActions = 0
     init(_ screen: Observation) { self.screen = screen }
     func change(_ value: Observation) { screen = value }
     func liveLockState() async throws -> Bool? { false }
     func observe(includeImage: Bool) async throws -> Observation {
-        if includeImage { throw RunnerError.invalidResponse("dimensions disagree") }
+        if includeImage { throw failure }
         return screen
     }
     func tapNamed(_ element: ScreenElement, in bundleID: String) async throws {
@@ -324,5 +326,39 @@ extension LiveTests {
         let next = try await first(.init(instruction: "Press 7", observation: keypad,
                                          history: [.init(action: .tap(element: 7), outcome: "not tapped: target changed")]))
         XCTAssertEqual(next, .done(summary: "Tap not confirmed."))
+    }
+}
+
+extension LiveTests {
+    func testOnlyGeometryFailureCanRoutePlannerToNativeControls() async throws {
+        let phone = NamedPhone(keypad)
+        await phone.useMismatch()
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Go to the next step")
+        let screen = try await lease.observe(includeImage: true)
+        XCTAssertNil(screen.jpeg)
+        for blocked in [Action.tapPoint(x: 5, y: 20), .tap(element: 10), .home] {
+            do { try await lease.perform(blocked, decidedFrom: screen); XCTFail() } catch is LivePhone.ChangedScreen {}
+        }
+        try await lease.perform(.tap(element: 11), decidedFrom: screen)
+        do { try await lease.perform(.tap(element: 11), decidedFrom: screen); XCTFail() } catch is CancellationError {}
+        let sent = await phone.taps
+        let raw = await phone.pointActions
+        XCTAssertEqual(sent, [keypad.elements[11]])
+        XCTAssertEqual(raw, 0)
+    }
+
+    func testMismatchNeverRoutesToSecureOrStaleControls() async throws {
+        let phone = NamedPhone(keypad)
+        await phone.useMismatch()
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Go to the next step")
+        let screen = try await lease.observe(includeImage: true)
+        var other = screen
+        other.elements.removeFirst()
+        await phone.change(other)
+        do { try await lease.perform(.tap(element: 11), decidedFrom: screen); XCTFail() } catch is LivePhone.ChangedScreen {}
+        other.keyboardVisible = true
+        await phone.change(other)
+        do { _ = try await lease.observe(includeImage: true); XCTFail() } catch is LivePhone.ChangedScreen {}
+        XCTAssertEqual(lease.sentActions, 0)
     }
 }

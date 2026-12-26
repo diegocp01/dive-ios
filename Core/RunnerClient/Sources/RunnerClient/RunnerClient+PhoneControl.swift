@@ -2,6 +2,11 @@
 import Foundation
 import StardiveProtocol
 
+extension RunnerError {
+    /// No coordinate derived from this observation can be trusted.
+    public static let displayMismatch = RunnerError.invalidResponse("Screen and runner dimensions disagree. Keep your iPhone in the same position and repeat the command.")
+}
+
 extension RunnerClient: PhoneControl {
     /// Reads the screen: the visible element tree (`page_source{visible_only: true}`) and, when
     /// `includeImage` is true, a JPEG at one pixel per point fetched at the same time. Elements are
@@ -32,7 +37,7 @@ extension RunnerClient: PhoneControl {
         // After rotation those can disagree with the live accessibility tree.
         if let width = image?.width, let height = image?.height,
            width != screen.width || height != screen.height {
-            throw RunnerError.invalidResponse("Screen and runner dimensions disagree. Keep your iPhone in the same position and repeat the command.")
+            throw RunnerError.displayMismatch
         }
         return Observation(
             jpeg: image?.jpeg, width: screen.width, height: screen.height,

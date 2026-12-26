@@ -134,6 +134,14 @@ public struct ChatCompletionsActionModel: ActionModel {
             is protected or actually shows a lock screen, stop and leave it to the user.
             """
         }
+        if configuration.checksLockBeforeObservation && request.observation.jpeg == nil {
+            instructions += """
+
+            Only the accessibility list is available. For this request you can issue one
+            tap <n> on a unique visible Button or Key, or finish with done. Do not use
+            coordinates. If a tap was already sent, finish without retrying it.
+            """
+        }
         var body: [String: JSONValue] = [
             "model": .string(configuration.model),
             "stream": true,

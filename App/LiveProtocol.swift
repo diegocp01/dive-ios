@@ -3,6 +3,13 @@ import Foundation
 enum LiveFailure: Error, LocalizedError {
     case pauseTimeout
     case connection, video, access, limit, capture, timeout, unavailable, locked, unknownLock
+    var offersTalk: Bool {
+        switch self {
+        case .locked, .unknownLock: false
+        case .pauseTimeout, .connection, .video, .access, .limit, .capture, .timeout, .unavailable: true
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .pauseTimeout: "Screen capture stayed paused for three seconds. Start Live again."
@@ -20,6 +27,7 @@ enum LiveFailure: Error, LocalizedError {
 }
 
 enum LiveAPI {
+    static let model = "gpt-live-1.2"
     static func request(key: String, offer: String, actions: Bool) throws -> URLRequest {
         let instructions = """
         You are Dive on the user's iPhone. Speak briefly. Answer spoken questions about the
@@ -46,7 +54,7 @@ enum LiveAPI {
         specific wording. Ask a short question only if the intended step is unclear.
         """ : " Read-only session. Give guidance only. Never delegate or claim to control the phone.")
         let body: [String: Any] = [
-            "session": ["model": "gpt-live-1.2", "instructions": instructions,
+            "session": ["model": model, "instructions": instructions,
                         "delegation": ["type": "client"]] as [String: Any],
             "transport": ["type": "webrtc", "sdp": offer]
         ]

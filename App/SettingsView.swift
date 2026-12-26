@@ -12,9 +12,10 @@ struct SettingsView: View {
                     ProviderRow(provider: .openAI)
                     Toggle("Use OpenAI", isOn: $session.useCloud)
                         .disabled(!session.hasKey)
-                    Text("Talk uses GPT-6.1 Terra. Live uses GPT-Live 1.2 for screen and voice, with GPT-6.2 Sol Ultrafast for optional actions. OpenAI receives shared screens and speech. Notifications may be visible. Dive takes another look to check results. Each model call incurs API charges.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Live uses GPT-Live 1.2 for screen and voice, with GPT-6.2 Sol Ultrafast for optional actions. OpenAI receives shared screens and speech. Notifications may be visible. API charges apply.").font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("Talk conversation") {
+                Section("Talk fallback") {
+                    Text("If Live is unavailable, choose Talk for on-device commands. With Use OpenAI on, Talk sends transcripts and screenshots to GPT-6.1 Terra.").font(.footnote)
                     Toggle("Remember follow-ups", isOn: $session.memoryEnabled)
                         .disabled(!session.online)
                     Text("With OpenAI, include the last four completed exchanges during this session. Say “Clear session memory” to forget them.").font(.footnote)
@@ -25,7 +26,7 @@ struct SettingsView: View {
                     Text("In Control Center, add Start Dive and Stop Dive. Set up microphone access and Live Activities here first. The controls leave Dive Touch running.")
                     Text("Open Dive Touch first. The Automation Running banner means the touch helper is active. Stop listening ends voice input. End Automation also shuts down the helper.")
                     Text("Talk uses on-device US English recognition. Keep it unlocked. Stop before passwords or private screens. Listening ends after three quiet minutes. Check each action, especially after folding.")
-                    Text("Live asks before streaming your screen and microphone to OpenAI. It replies aloud and ends after ten minutes. Starting from Control Center always uses Talk.")
+                    Text("Live asks before streaming your screen and microphone to OpenAI. It replies aloud and ends after ten minutes. Start Dive opens Live setup or consent.")
                     NavigationLink("Recent taps") { RecentTapsView() }
                 }
                 Section {
@@ -181,7 +182,7 @@ private struct KeyEditor: View {
                         .font(.subheadline)
                 }
             } footer: {
-                Text("Checks the key with \(provider.rawValue) without sending audio or screenshots.")
+                Text("Checks GPT-Live 1.2 model access without sending audio or screenshots. Streaming and action planning are tested only when used.")
             }
 
             Section {

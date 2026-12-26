@@ -1,8 +1,11 @@
 # Dive
 
-Control your iPhone across apps with voice or text. Ask Dive to take action or show you where to tap. Built for iOS 27 and later.
+Control your iPhone across apps by voice. Ask Dive about your screen or let it take action. Built for iOS 27 and later.
 
-This independent developer build combines on-device Apple Speech, optional GPT-6.1 Terra screen reasoning and a local XCTest helper. It is based on [Stardive](https://github.com/DanielOu1208/stardive/tree/9b6167355567ea8e61b223c3ab4e98c788dea256) by Daniel Ou and includes a modified subset of [iCTRL](https://github.com/OpenMinis/iCTRL/tree/bd053710b614963fe9dfd50862b596ec791bc7f6) by OpenMinis. It is unaffiliated with Apple and OpenAI.
+- **Live** streams your screen and microphone to GPT-Live 1.2. If you enable **Allow phone actions**, GPT-6.2 Sol Ultrafast can plan multi-step requests. Live starts in read-only mode.
+- **Talk** is a voice and text fallback. After pairing Dive Touch, **Use Talk instead** appears if OpenAI is off, no key is saved or Live encounters a streaming error. Talk uses on-device Apple Speech and local commands. With **Use OpenAI** on, GPT-6.1 Terra can interpret screenshots and plan actions.
+
+**Dive Touch** carries out actions locally through XCTest in either mode. This independent developer build is based on [Stardive](https://github.com/DanielOu1208/stardive/tree/9b6167355567ea8e61b223c3ab4e98c788dea256) by Daniel Ou and includes a modified subset of [iCTRL](https://github.com/OpenMinis/iCTRL/tree/bd053710b614963fe9dfd50862b596ec791bc7f6) by OpenMinis. It is unaffiliated with Apple and OpenAI.
 
 <img src="preview.png" alt="Pairing Dive with the Dive Touch helper" width="260">
 
@@ -22,23 +25,25 @@ xcrun devicectl list devices
 tools/install-dive.sh YOUR_IPHONE_UDID
 ```
 
-Open Dive → Settings → OpenAI to save a dedicated API key in the phone Keychain. Alternatively, set OPENAI_API_KEY in a private, gitignored .env.local file and run `tools/install-dive.sh YOUR_IPHONE_UDID .env.local --key-only` after opening Dive. This restarts the app and verifies the first key import. It never overwrites an existing key. Enable Use OpenAI separately. Personal team builds can require re-signing after seven days. If you see a signing error, check your profiles and app limits before making changes.
+Open Dive → Settings → OpenAI to save a dedicated API key in the phone Keychain. Alternatively, set OPENAI_API_KEY in a private, gitignored .env.local file and run `tools/install-dive.sh YOUR_IPHONE_UDID .env.local --key-only` after opening Dive. This restarts the app and verifies the first key import. It never overwrites an existing key. Enable Use OpenAI separately. **Test Connection** checks GPT-Live 1.2 model access. It does not start a call or check Sol or Terra. Personal team builds can require re-signing after seven days. If you see a signing error, check your profiles and app limits before making changes.
 
 ## First use
 
-1. Open **Dive Touch** and allow notifications. Approve iOS automation only when you intend to run the helper. The **Automation Running** banner belongs to this helper. If you want to stop immediately, follow the button instructions shown by iOS.
-2. Open **Dive** and tap **Connect**. Press and hold the Dive Touch authorization notification and choose **Allow** for Dive. Decline unexpected requests. Check link reads device geometry without sending a screen to OpenAI.
-3. Tap **Talk**. Allow microphone and speech recognition. Speak in US English. Try “Open Calculator”, pause for it to open, then “Tap seven” and “Go home”. Try “Scroll down” in a list. The phone needs on-device US English speech recognition.
-4. For multi-step requests, enable **Settings → Use OpenAI** after the dedicated key is installed. Try “Open Clock and point to the Stopwatch tab without tapping it.” Stay present and keep the phone unlocked in portrait. Hold the same display open during each gesture.
-5. Say “Stop” to interrupt a task. Say **“Stop listening”** or use the Live Activity to turn off voice input. Tap **End Automation** in Dive to shut down the separate touch helper. Reopen Dive Touch to use it again. A phone restart may require relaunch from the Mac.
+1. Open **Dive** and tap **Set Up Live** to save a key and enable **Use OpenAI**. Enable Live Activities. You can use Live read-only without pairing a helper.
+2. For phone actions, open **Dive Touch**, allow notifications and approve iOS automation. The **Automation Running** banner belongs to this helper. Return to Dive, tap **Connect Dive Touch**, hold the authorization notification and choose **Allow** for Dive. Decline unexpected requests.
+3. Hide private notifications. Tap **Start Live**, optionally enable **Allow phone actions**, then approve microphone and full-display sharing. Stay present and keep the phone unlocked. With actions enabled, try “Open Clock, switch to Stopwatch, then go to Timers.”
+4. Tap **Stop Live** or use the Live Activity to stop sharing. Tap **End Automation** in Dive to shut down the helper. Reopen Dive Touch to use it again. A phone restart may require relaunch from the Mac.
 
-## Try the new controls
+In Control Center, add **Start Dive** and **Stop Dive**. Start opens setup or the Live consent screen, just like the Shortcuts action. Stop ends the session and leaves the helper ready.
+
+## Talk fallback
+
+If Live is unavailable, pair Dive Touch and tap **Use Talk instead**. Grant microphone and speech recognition access for on-device US English recognition. Try “Open Calculator”, pause for it to open, then “Tap seven”. You can also type a request while Talk is running. Say “Stop listening” or tap **Stop listening** to finish. Talk never starts automatically.
 
 - **Gestures.** Try “Press and hold Weather,” “Double tap the picture,” “Scroll down a little,” “Go back” or “Show the app switcher.” With OpenAI you can also describe a drag or specify a scroll distance such as 20 percent. Local mode understands exact labels, small scrolls, back and the switcher. Back uses a left-edge swipe and depends on app support. The switcher gesture assumes a Home indicator.
 - **Visual checks.** Dive compares reduced grayscale images and visible controls after action batches in OpenAI mode. It rechecks new gestures before sending them. An unchanged screen can stop an immediate repeat. Animation can cause false changes, and tiny details can be missed.
 - **Follow-ups.** With OpenAI enabled, ask a question, wait for the result, then say “Now use that one.” Remember follow-ups defaults on and includes up to four completed exchanges, capped at 240 characters per side. Turn it off in Settings, say “Clear session memory,” use the in-app clear button or end the session. Earlier requests already sent to OpenAI cannot be recalled.
 - **Speak replies.** Enable this in Settings to hear short answers using the iPhone voice. Nearby people may hear them. Speech recognition pauses during playback. Use Skip reply in Dive or Stop in the Live Activity or Control Center.
-- **Control Center.** Pair and grant microphone and speech access in Dive first. Enable Live Activities and start Dive Touch. In Control Center choose Add a Control, then add Start Dive and Stop Dive. Start requires an unlocked phone. Stop cancels the session and leaves the helper ready. End Automation in Dive also stops the helper.
 
 ## Live screen and voice (experimental)
 
@@ -48,7 +53,7 @@ See [Live setup, costs and device checks](Docs/LiveStreaming.md). This mode need
 
 ## Watching and steering
 
-Speak or type in Dive during a session. Interrupt a task with “Stop” or give a correction as it works. Try “Open Clock and switch to Timers” or “Type spring gardens in the search field and leave it there.” Check the result before continuing.
+Speak in Live or use voice and text in the Talk fallback. In Talk you can interrupt a task with “Stop” or give a correction as it works. Try “Open Clock and switch to Timers” or “Type spring gardens in the search field and leave it there.” Check the result before continuing.
 
 On iPhones with a Dynamic Island, a mint dot shows the last target on a small phone outline when iOS displays the Live Activity. Reopen Dive for a marked snapshot of the target or tap sequence. The app keeps the most recent preview in memory for up to 20 seconds for taps or 45 seconds for guidance. Dismiss it with × or stop listening. The preview shows the screen at decision time. There is no floating cursor over other apps.
 

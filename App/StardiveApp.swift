@@ -15,16 +15,15 @@ struct StardiveApp: App {
     }
 }
 
-/// Starts a session from the Action Button, Shortcuts or Siri. It opens the app because iOS
-/// only lets an app begin recording and request a Live Activity while it is in front.
+/// Open setup or Live consent from the Action Button, Shortcuts or Siri.
 struct StartSessionIntent: AppIntent {
     static var title: LocalizedStringResource = "Start Dive"
-    static var description = IntentDescription("Start listening so you can tell your iPhone what to do.")
+    static var description = IntentDescription("Open Dive to review Live sharing options.")
     static var openAppWhenRun: Bool = true
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await SessionController.shared.start()
+        SessionController.shared.requestLive()
         return .result()
     }
 }

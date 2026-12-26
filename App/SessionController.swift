@@ -3,11 +3,28 @@ import ActionModels
 import AgentLoop
 import AVFoundation
 import Combine
-import Speech
 import Foundation
 import RunnerClient
 import UIKit
 import StardiveProtocol
+
+enum LiveEntry {
+    case setup, ready, retry
+
+    init(online: Bool, failed: Bool) {
+        self = !online ? .setup : failed ? .retry : .ready
+    }
+
+    var title: String {
+        switch self {
+        case .setup: "Set Up Live"
+        case .ready: "Start Live"
+        case .retry: "Retry Live"
+        }
+    }
+
+    func offersTalk(paired: Bool) -> Bool { paired && self != .ready }
+}
 
 /// One voice session: microphone and speech in, actions on the phone, Dynamic Island out.
 @MainActor
@@ -42,6 +59,15 @@ final class SessionController: ObservableObject {
     @Published private(set) var speaking = false
     private let speaker = ReplySpeaker()
     var online: Bool { hasKey && useCloud }
+
+    enum StartSheet: String, Identifiable {
+        case settings, live
+        var id: String { rawValue }
+    }
+    @Published var startSheet: StartSheet?
+    @Published private(set) var liveFailed = false
+    var liveEntry: LiveEntry { LiveEntry(online: online, failed: liveFailed) }
+    var offersTalk: Bool { canConfigure && liveEntry.offersTalk(paired: paired) }
 
     @Published private(set) var isStarting = false
     @Published private(set) var isStopping = false
@@ -112,28 +138,20 @@ final class SessionController: ObservableObject {
     func settingsDidChange() {
         if canConfigure {
             hasKey = SecretStore.get(.openai) != nil
+            liveFailed = false
             if !hasKey { useCloud = false }
             problem = ""
         }
     }
 
-    func startFromControl() async throws {
-        if isRunning { return }
-        guard canConfigure, paired, UIApplication.shared.isProtectedDataAvailable,
-              AVAudioApplication.shared.recordPermission == .granted,
-              SFSpeechRecognizer.authorizationStatus() == .authorized else {
-            throw ControlFailure(message: "Unlock your phone and complete microphone, speech and pairing setup in Dive.")
-        }
-        await start(fromControl: true)
-        guard isRunning else {
-            throw ControlFailure(message: problem.isEmpty ? "Open Dive Touch and try again." : problem)
-        }
+    /// All entry points require foreground consent, even after a previous Live call.
+    func requestLive() {
+        guard canConfigure, startSheet == nil else { return }
+        startSheet = online ? .live : .settings
     }
 
-    /// `listening: false` starts a test session: the microphone runs only to keep the app alive
-    /// in the background, and nothing it picks up is recognised or sent anywhere.
-    func start(listening: Bool = true, fromControl: Bool = false) async {
-        guard canConfigure else { return }
+    func startTalkFallback() async {
+        guard offersTalk, startSheet == nil, UIApplication.shared.isProtectedDataAvailable else { return }
         isStarting = true
         defer {
             startup = nil
@@ -141,6 +159,7 @@ final class SessionController: ObservableObject {
         }
         problem = ""
         utterances = []
+        liveTiming = ""
         lastReply = ""
         lastTask = nil
         log.add("session started")
@@ -149,14 +168,11 @@ final class SessionController: ObservableObject {
         heard = ""
         let startup = Task { [self] in
             let model = DiveModel(key: online ? SecretStore.get(.openai) : nil)
-            if listening { try prepareSpeech() }
+            try prepareSpeech()
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
             try Task.checkCancellation()
             await island.start(.init(phase: .thinking, label: "Starting", heard: ""))
             try Task.checkCancellation()
-            if fromControl && !island.isShowing {
-                throw ControlFailure(message: "Enable Live Activities for Dive to start from Control Center.")
-            }
             let phone = try await connectRunner()
             try Task.checkCancellation()
             self.phone = phone
@@ -172,12 +188,7 @@ final class SessionController: ObservableObject {
             let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
             self.loop = loop
             modelName = model.name
-            if listening {
-                try await startListening(loop: loop)
-            } else {
-                try mic.start()
-                log.add("test session: speech is not recognised")
-            }
+            try await startListening(loop: loop)
             follow(loop)
         }
         self.startup = startup
@@ -193,10 +204,7 @@ final class SessionController: ObservableObject {
         }
 
         isRunning = true
-        if fromControl {
-            island.watchForEnd { [weak self] in await self?.stop() }
-        }
-        monitorInput(listening: listening)
+        monitorInput()
         lastSpeech = .now
         if !island.lastError.isEmpty { problem = island.lastError }
         meter = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -216,7 +224,7 @@ final class SessionController: ObservableObject {
         }
     }
 
-    /// Only the foreground consent sheet calls this. Shortcuts always start Talk.
+    /// Only the foreground consent sheet calls this.
     func startLive(actions: Bool) async {
         guard canConfigure, online, UIApplication.shared.isProtectedDataAvailable,
               let key = SecretStore.get(.openai) else { return }
@@ -224,6 +232,7 @@ final class SessionController: ObservableObject {
         defer { startup = nil; isStarting = false }
         problem = ""
         liveTiming = ""
+        liveFailed = false
         label = "Preparing Live"
         let startup = Task { [self] in
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
@@ -255,10 +264,11 @@ final class SessionController: ObservableObject {
                 guard let call, self?.live === call else { return }
                 self?.preview(pin)
             }
-            call.finished = { [weak self, weak call] message in
+            call.finished = { [weak self, weak call] message, failure in
                 Task { @MainActor in
                     guard let self, let call, self.live === call else { return }
                     self.problem = message
+                    self.liveFailed = failure?.offersTalk == true
                     await self.stop()
                 }
             }
@@ -272,7 +282,10 @@ final class SessionController: ObservableObject {
             isRunning = true
             island.watchForEnd { [weak self] in await self?.stop() }
         } catch {
-            if !startup.isCancelled { problem = describe(error) }
+            if !startup.isCancelled {
+                problem = describe(error)
+                liveFailed = (error as? LiveFailure)?.offersTalk == true || error is ControlFailure
+            }
             await teardown()
             await island.end()
             label = "Idle"
@@ -326,7 +339,7 @@ final class SessionController: ObservableObject {
         appleSpeech = nil
     }
 
-    private func monitorInput(listening: Bool) {
+    private func monitorInput() {
         inputMonitor = AudioInputMonitor(engine: { [weak self] in self?.mic.engine }, pause: { [weak self] in
             guard let self, let loop = self.loop else { return }
             // Never join the start of a command from the old route to speech after the gap.
@@ -338,12 +351,8 @@ final class SessionController: ObservableObject {
             }
         }, resume: { [weak self] in
             guard let self, self.isRunning, let loop = self.loop else { throw CancellationError() }
-            if listening {
-                try self.prepareSpeech()
-                try await self.startListening(loop: loop)
-            } else {
-                try self.mic.start()
-            }
+            try self.prepareSpeech()
+            try await self.startListening(loop: loop)
             self.show(.listening, "Listening", heard: "")
         }, fail: { [weak self] message in
             guard let self, let loop = self.loop else { return }

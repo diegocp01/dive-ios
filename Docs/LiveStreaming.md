@@ -1,6 +1,6 @@
 # Live screen and voice
 
-Live is an experimental, opt-in iPhone mode inspired by [Skydive](https://openai.com/index/meet-skydive/). Talk remains available for short commands and on-device speech recognition. Live requires an iOS 27 device with full-display sharing, microphone permission, Live Activities, a network connection and a personal project key with GPT-Live access. Live action planning also requires GPT-6.2 Sol with [Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode). The existing Test Connection button checks Terra separately.
+Live is an experimental, opt-in iPhone mode inspired by [Skydive](https://openai.com/index/meet-skydive/). Talk is an explicit fallback after pairing if Live is unconfigured or streaming fails. Cancelling the picker, ending a call or receiving a lock warning never starts Talk. Live requires an iOS 27 device with full-display sharing, microphone permission, Live Activities, a network connection and a personal project key with GPT-Live access. Live action planning also requires GPT-6.2 Sol with [Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode). Test Connection checks GPT-Live model access only. It does not start streaming or test Sol.
 
 ## Try it safely
 

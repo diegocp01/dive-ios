@@ -10,7 +10,7 @@ struct StartDiveControl: ControlWidget {
             }.tint(.mint)
         }
         .displayName("Start Dive")
-        .description("Start listening after setup. Dive Touch must already be running.")
+        .description("Open Dive to review Live sharing options.")
     }
 }
 

@@ -42,6 +42,22 @@ With OpenAI enabled, Dive sends the current task, prior steps, screenshot and nu
 
 **Privacy.** Apple Speech transcribes on device. The cloud switch defaults off. When enabled, billable requests may send partial words, transcripts, recent actions, visible controls and screenshots including notifications directly to OpenAI. The app requests store=false. No OpenRouter or ChatGPT session is needed. App lookup may use Apple's store if the local catalog lacks a match. Avoid sensitive screens. The app asks you to complete recognized risky actions yourself. Labels and model output can be wrong. A misdirected gesture or an unrecognized destructive action remains possible.
 
+## Why Stardive?
+
+We wanted the iPhone to control its own apps, work with personal-team signing and keep the VPN slot free. Here is what we found when choosing a base.
+
+| Project | What mattered for Dive |
+| --- | --- |
+| [Stardive](https://github.com/DanielOu1208/stardive/tree/9b6167355567ea8e61b223c3ab4e98c788dea256) | Its XCTest helper ran on the phone with a seven-day signing profile and no VPN. Dive uses this approach with local commands and optional direct OpenAI access. |
+| [Mobile Dive](https://github.com/PallavAg/mobile-dive) | The ChatGPT integration used a Network Extension and required a Rust build. |
+| [Skydive iOS](https://github.com/JuanQuenga/skydive-ios) | Its WebRTC approach used a Network Extension that could displace an existing VPN. |
+| [Pocketdive](https://github.com/Samraaj/Pocketdive) | The phone controls a Mac. |
+| [a13n Go](https://github.com/saurlax/a13n-go) | The project targets Android. |
+
+## What happens if the screen changes?
+
+For a batch of taps, [the client](Core/RunnerClient/Sources/RunnerClient/RunnerClient+PhoneControl.swift) sends the width and height of the screen it observed. [Dive Touch](vendor/iCTRL/iCTRLUITests/ActionHandler.swift) checks those dimensions before starting the batch and rejects a mismatch. The check cannot catch a layout change that keeps the same dimensions. Keep the phone in the same position until the gesture finishes. Folding between taps remains untested.
+
 ## Scope and verification
 
 In the initial build on iPhone Duo with iOS 27.4 we verified signing, on-device pairing, a successful OpenAI connection, opening Calculator and pressing 7 by voice with OpenAI enabled, and returning Home. The current version uses Terra and asks it to check the screen after actions. The app targets iPhones running iOS 27 and later. Only iPhone Duo has been tested on hardware. Other layouts and folding mid-gesture remain experimental. The helper uses developer services and private interfaces that may change with iOS. This is a personal development project, not an App Store distribution.

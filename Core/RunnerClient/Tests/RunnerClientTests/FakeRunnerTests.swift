@@ -244,7 +244,7 @@ final class FakeRunnerTests: XCTestCase {
             }
         }
         defer { runner.stop() }
-        await assertThrows(RunnerError.invalidResponse("Screen and runner dimensions disagree. Hold Duo steady and repeat the command.")) {
+        await assertThrows(RunnerError.invalidResponse("Screen and runner dimensions disagree. Keep your iPhone in the same position and repeat the command.")) {
             _ = try await runner.client().observe(includeImage: true)
         }
     }

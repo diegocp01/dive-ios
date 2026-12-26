@@ -1822,7 +1822,7 @@ class ActionHandler {
         guard let width = params?["expected_width"]?.doubleValue,
               let height = params?["expected_height"]?.doubleValue,
               width == live.width, height == live.height, !Self.isCompatibilityModeSize(live) else {
-            return (nil, .serverError("Display changed. Hold Duo steady and repeat the command."))
+            return (nil, .serverError("Display changed. Keep your iPhone in the same position and repeat the command."))
         }
         guard case .array(let raw)? = params?["points"], !raw.isEmpty, raw.count <= 40 else {
             return (nil, JSONRPCError(code: -32602, message: "tap_points requires points: [[x, y], …] in points, 1 to 40 of them", data: nil))

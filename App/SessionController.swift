@@ -74,6 +74,7 @@ final class SessionController: ObservableObject {
         }
     }
 
+    @Published private(set) var liveProgress = ""
     @Published private(set) var live: LiveCall?
     private let mic = MicCapture()
     private var appleSpeech: SpeechPipeline?
@@ -226,6 +227,7 @@ final class SessionController: ObservableObject {
             guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
             try Task.checkCancellation()
             let runner = actions ? try await connectRunner() : nil
+            if let runner { try await LivePhone.requireUnlocked(runner) }
             try Task.checkCancellation()
             await island.start(.init(phase: .thinking, label: "Preparing Live", heard: ""))
             try Task.checkCancellation()
@@ -234,6 +236,10 @@ final class SessionController: ObservableObject {
             }
             let call = LiveCall(key: key, phone: runner)
             live = call
+            call.progress = { [weak self, weak call] progress in
+                guard let self, let call, self.live === call else { return }
+                self.liveProgress = progress
+            }
             call.update = { [weak self, weak call] title, speech, reply in
                 guard let self, let call, self.live === call else { return }
                 self.lastReply = reply
@@ -283,6 +289,7 @@ final class SessionController: ObservableObject {
     }
 
     private func teardown() async {
+        liveProgress = ""
         live?.close()
         live = nil
         dismissPointer()
@@ -352,10 +359,11 @@ final class SessionController: ObservableObject {
         touchStatus = "Hold the Dive Touch notification and choose Allow if asked."
         do {
             let client = try await connectRunner()
+            try await LivePhone.requireUnlocked(client)
             let info = try await client.call("device_info")
             let w = Int(info["point_width"]?.doubleValue ?? 0)
             let h = Int(info["point_height"]?.doubleValue ?? 0)
-            touchStatus = w > 0 && h > 0 ? "Connected · \(w) × \(h) pt" : "Connected"
+            touchStatus = w > 0 && h > 0 ? "Connected · Unlocked · \(w) × \(h) pt" : "Connected · Unlocked"
         } catch {
             touchStatus = ""
             problem = describe(error)

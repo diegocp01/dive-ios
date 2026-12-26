@@ -10,21 +10,23 @@ final class LiveFrames: NSObject, @unchecked Sendable {
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
     private var changed = false
-    private var failed = false
+    private var stopped: LiveFailure?
     private var lastSent: TimeInterval = -.infinity
 
-    func invalidate() {
-        lock.withLock { failed = true; latest = nil }
+    func invalidate(_ reason: LiveFailure = .capture) {
+        lock.withLock { stopped = stopped ?? reason; latest = nil }
     }
+
+    var failure: LiveFailure? { lock.withLock { stopped } }
 
     func store(_ frame: CVPixelBuffer) {
         guard RTCCVPixelBuffer.supportedPixelFormats().contains(NSNumber(value: CVPixelBufferGetPixelFormatType(frame)))
         else { invalidate(); return }
         lock.withLock {
-            guard !failed else { return }
+            guard stopped == nil else { return }
             if let latest, CVPixelBufferGetWidth(latest) != CVPixelBufferGetWidth(frame) ||
                 CVPixelBufferGetHeight(latest) != CVPixelBufferGetHeight(frame) {
-                failed = true
+                stopped = .capture
                 self.latest = nil
                 return
             }
@@ -33,12 +35,12 @@ final class LiveFrames: NSObject, @unchecked Sendable {
         }
     }
 
-    var valid: Bool { lock.withLock { !failed } }
-    var ready: Bool { lock.withLock { !failed && latest != nil } }
+    var valid: Bool { lock.withLock { stopped == nil } }
+    var ready: Bool { lock.withLock { stopped == nil && latest != nil } }
 
     func next(now: TimeInterval) -> CVPixelBuffer? {
         lock.withLock {
-            guard !failed, changed || now - lastSent >= 1 else { return nil }
+            guard stopped == nil, changed || now - lastSent >= 1 else { return nil }
             changed = false
             lastSent = now
             return latest

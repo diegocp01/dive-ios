@@ -114,6 +114,23 @@ final class LiveTests: XCTestCase {
         XCTAssertFalse(peer.enabled)
     }
 
+    func testLockStateCheckedAgainBeforeActing() async throws {
+        for state: Bool? in [true, nil] {
+            let phone = FakeLivePhone()
+            let frames = LiveFrames()
+            let lease = LivePhone(phone, frames: frames)
+            let screen = try await lease.observe(includeImage: false)
+            await phone.setLocked(state)
+            do { try await lease.perform(.home, decidedFrom: screen); XCTFail() }
+            catch let failure as LiveFailure {
+                XCTAssertEqual(failure, state == true ? .locked : .unknownLock)
+                XCTAssertEqual(frames.failure, failure)
+            }
+            let actions = await phone.actions
+            XCTAssertEqual(actions, 0)
+        }
+    }
+
     func testRevocationAndScreenChangesBlockGestures() async throws {
         let phone = FakeLivePhone()
         let frames = LiveFrames()
@@ -133,7 +150,10 @@ final class LiveTests: XCTestCase {
     }
 }
 
-private actor FakeLivePhone: PhoneControl {
+private actor FakeLivePhone: PhoneControl, LiveLockChecking {
+    var locked: Bool? = false
+    func setLocked(_ value: Bool?) { locked = value }
+    func liveLockState() async throws -> Bool? { locked }
     var actions = 0
     func observe(includeImage: Bool) async throws -> Observation {
         Observation(jpeg: nil, width: 300, height: 600, elements: [], appBundleID: "test")

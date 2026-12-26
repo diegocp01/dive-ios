@@ -4,15 +4,27 @@ import AVFoundation
 import RunnerClient
 import StardiveProtocol
 
+/// Only the paired helper supplies lock state. A missing reply is distinct
+/// from a locked phone. Both must stop the request.
+protocol LiveLockChecking: Sendable {
+    func liveLockState() async throws -> Bool?
+}
+
+extension RunnerClient: LiveLockChecking {
+    func liveLockState() async throws -> Bool? {
+        try await call("is_locked", timeout: 2)["locked"]?.boolValue
+    }
+}
+
 /// A new lease for every utterance. Revoke synchronously before cancelling
 /// the loop, including if a runner read is still in flight.
 final class LivePhone: PhoneControl, @unchecked Sendable {
     private let lock = NSLock()
     private var revoked = false
-    private let phone: any PhoneControl
+    private let phone: any PhoneControl & LiveLockChecking
     private let frames: LiveFrames
 
-    init(_ phone: any PhoneControl, frames: LiveFrames) {
+    init(_ phone: any PhoneControl & LiveLockChecking, frames: LiveFrames) {
         self.phone = phone
         self.frames = frames
     }
@@ -24,12 +36,21 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         try Task.checkCancellation()
     }
 
+    static func requireUnlocked(_ runner: any LiveLockChecking) async throws {
+        let value = try? await runner.liveLockState()
+        try Task.checkCancellation()
+        guard let value else { throw LiveFailure.unknownLock }
+        if value { throw LiveFailure.locked }
+    }
+
     private func checkUnlock() async throws {
-        if let runner = phone as? RunnerClient {
-            guard try await runner.call("is_locked", timeout: 2)["locked"]?.boolValue == false else {
-                frames.invalidate()
-                throw CancellationError()
-            }
+        try check()
+        do {
+            try await Self.requireUnlocked(phone)
+        } catch let reason as LiveFailure {
+            try check()
+            frames.invalidate(reason)
+            throw reason
         }
         try check()
     }
@@ -73,7 +94,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
 final class LiveCall {
     private let peer = LivePeer()
     private let screen = LiveScreen()
-    private let phone: (any PhoneControl)?
+    private let phone: (any PhoneControl & LiveLockChecking)?
     private let key: String
     private var turns = LiveTurns()
     private var connecting: Task<Void, Never>?
@@ -87,12 +108,13 @@ final class LiveCall {
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var action: (id: String, lease: LivePhone, loop: AgentLoop, task: Task<Void, Never>)?
 
+    var progress: ((String) -> Void)?
     var update: ((String, String, String) -> Void)?
     var preview: ((ScreenPointer) -> Void)?
     var finished: ((String) -> Void)?
     var allowsActions: Bool { phone != nil }
 
-    init(key: String, phone: (any PhoneControl)?) {
+    init(key: String, phone: (any PhoneControl & LiveLockChecking)?) {
         self.key = key
         self.phone = phone
     }
@@ -139,7 +161,7 @@ final class LiveCall {
 
     private func tick() {
         guard !closed else { return }
-        guard screen.frames.valid else { end(.capture); return }
+        if let failure = screen.frames.failure { end(failure); return }
         guard let selectedAt else {
             if now - startedAt > 90 { end(.timeout) }
             return
@@ -152,6 +174,7 @@ final class LiveCall {
         if let frame = screen.frames.next(now: now) { peer.frame(frame) }
         if let request = turns.take(now: now) {
             guard let phone, action == nil, !request.text.isEmpty else {
+                progress?("No matching speech · Repeat the request")
                 peer.report(request.id, "No action taken. Ask for a fresh spoken command.")
                 return
             }
@@ -177,7 +200,8 @@ final class LiveCall {
                     previous = bytes
                 }
             }
-            update?("Live", "Ask about your screen.", "")
+            if allowsActions { progress?("Dive Touch ready") }
+            update?("Live", allowsActions ? "Ask me to open an app." : "Ask about your screen.", "")
         case "session.closed": end(nil)
         case "error", "session.error": end(.connection)
         case "session.input_transcript.delta", "session.output_transcript.delta":
@@ -195,13 +219,16 @@ final class LiveCall {
                     peer.report(item.id, "Read-only. Give spoken guidance only.")
                 }
             } else {
-                _ = turns.accept(event, now: now)
+                if turns.accept(event, now: now) {
+                    progress?("Action requested · Matching speech")
+                }
             }
         default: break
         }
     }
 
-    private func run(_ request: LiveTurns.Request, phone: any PhoneControl) {
+    private func run(_ request: LiveTurns.Request, phone: any PhoneControl & LiveLockChecking) {
+        progress?("Checking with Dive Touch")
         let lease = LivePhone(phone, frames: screen.frames)
         var config = AgentLoopConfig()
         config.manualCommit = true
@@ -225,10 +252,13 @@ final class LiveCall {
                     let result = status.phase == .listening ? "Gesture issued. Check the current screen."
                         : "\(status.label). \(status.detail)"
                     cancelAction(report: false)
+                    if let failure = screen.frames.failure { end(failure); return }
+                    progress?(status.phase == .error ? "Action stopped" : "Action request finished")
                     peer.report(request.id, "Phone status: \(result)")
                     update?("Live", request.text, result)
                     return
                 }
+                if status.phase == .acting { progress?("Dive Touch · Acting") }
                 update?("Live · \(status.label)", request.text, turns.output)
             }
         }
@@ -245,7 +275,7 @@ final class LiveCall {
         previous.lease.revoke()
         previous.task.cancel()
         Task { await previous.loop.stop() }
-        if report { peer.report(previous.id, "Interrupted. No further steps requested.") }
+        if report { progress?("Interrupted by speech"); peer.report(previous.id, "Interrupted. No further steps requested.") }
     }
 
     private func end(_ reason: LiveFailure?) {

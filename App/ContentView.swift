@@ -67,6 +67,9 @@ struct ContentView: View {
                     } else if !active && !session.touchStatus.isEmpty {
                         Text(session.touchStatus).font(.callout).foregroundStyle(mint)
                     }
+                    if !session.liveProgress.isEmpty {
+                        Text(session.liveProgress).font(.footnote.weight(.medium)).foregroundStyle(mint)
+                    }
                     if !session.lastReply.isEmpty {
                         Text(session.lastReply).font(.callout).foregroundStyle(mint)
                     }

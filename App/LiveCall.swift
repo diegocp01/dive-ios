@@ -11,7 +11,21 @@ protocol LiveLockChecking: Sendable {
     func liveLockState() async throws -> Bool?
 }
 
-extension RunnerClient: LiveLockChecking {
+protocol LiveNamedTapping: Sendable {
+    func tapNamed(_ element: ScreenElement, in bundleID: String) async throws
+}
+
+extension RunnerClient: LiveLockChecking, LiveNamedTapping {
+    func tapNamed(_ element: ScreenElement, in bundleID: String) async throws {
+        let result = try await call("tap_named_control", [
+            "bundle_id": .string(bundleID), "element_kind": .string(element.kind),
+            "label": .string(element.label), "identifier": .string(element.identifier)
+        ])
+        guard result["tapped"]?.boolValue == true else {
+            throw RunnerError.invalidResponse("Named tap unconfirmed.")
+        }
+    }
+
     func liveLockState() async throws -> Bool? {
         try await call("is_locked", timeout: 2)["locked"]?.boolValue
     }
@@ -87,7 +101,13 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     private let phone: any PhoneControl & LiveLockChecking
     private let frames: LiveFrames
 
-    init(_ phone: any PhoneControl & LiveLockChecking, frames: LiveFrames) {
+    private let instruction: String
+    private enum Route { case undecided, named, visual }
+    private var route = Route.undecided
+    private var attempted = false
+
+    init(_ phone: any PhoneControl & LiveLockChecking, frames: LiveFrames, instruction: String = "") {
+        self.instruction = instruction
         self.phone = phone
         self.frames = frames
     }
@@ -138,15 +158,37 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         try check()
         try await checkUnlock()
         guard let revision = frames.revision else { throw ChangedScreen() }
+        // A named control can be resolved entirely by XCTest. Keep the
+        // screenshot geometry check for every visual planning request.
+        if includeImage, lock.withLock({ route != .visual }), phone is any LiveNamedTapping,
+           LiveControlModel.command(instruction) != nil {
+            let controls = try await phone.observe(includeImage: false)
+            try check()
+            guard frames.revision == revision else { throw ChangedScreen() }
+            let hasMatch = selection(on: controls) != nil
+            let named = lock.withLock {
+                if route == .undecided { route = hasMatch ? .named : .visual }
+                return route == .named
+            }
+            if named { return controls }
+            try await checkUnlock()
+        }
         let screen = try await phone.observe(includeImage: includeImage)
         guard frames.revision == revision else { throw ChangedScreen() }
         try check()
         return screen
     }
 
+    private func selection(on screen: Observation) -> Action? {
+        LiveControlModel.selection(for: .init(instruction: instruction, observation: screen))
+    }
+
     func perform(_ action: Action, decidedFrom old: Observation) async throws {
         try check()
         guard let revision = frames.revision else { throw ChangedScreen() }
+        let named = lock.withLock { route == .named }
+        if named && !action.isTap { throw ChangedScreen() }
+        var target: ScreenElement?
         switch action {
         case .home, .wait: break
         case .swipe where old.width == 0: break // Local paging, no screen target.
@@ -158,6 +200,10 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             switch action {
             case .tap(let index):
                 guard let element = old.element(index), current.element(index) == element else { throw ChangedScreen() }
+                if named {
+                    guard selection(on: old) == action, selection(on: current) == action else { throw ChangedScreen() }
+                    target = element
+                }
             case .tapPoint, .gesture, .type, .enter:
                 guard current.elements == old.elements else { throw ChangedScreen() }
             default: break
@@ -165,7 +211,16 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         }
         try await checkUnlock()
         guard frames.revision == revision else { throw ChangedScreen() }
-        try await phone.perform(action, decidedFrom: old)
+        if named {
+            guard let target, let native = phone as? any LiveNamedTapping else { throw ChangedScreen() }
+            try lock.withLock {
+                guard !attempted, !revoked else { throw CancellationError() }
+                attempted = true
+            }
+            try await native.tapNamed(target, in: old.appBundleID)
+        } else {
+            try await phone.perform(action, decidedFrom: old)
+        }
         if case .wait = action { return }
         lock.withLock { sent += 1 }
     }
@@ -320,7 +375,7 @@ final class LiveCall {
 
     private func run(_ request: LiveTurns.Request, phone: any PhoneControl & LiveLockChecking) {
         progress?("Checking with Dive Touch")
-        let lease = LivePhone(phone, frames: screen.frames)
+        let lease = LivePhone(phone, frames: screen.frames, instruction: request.text)
         var config = AgentLoopConfig()
         config.manualCommit = true
         config.verifyActions = true
@@ -332,7 +387,7 @@ final class LiveCall {
         }
         var settings = ChatCompletionsActionModel.openAI(apiKey: key).configuration
         settings.checksLockBeforeObservation = true
-        let loop = AgentLoop(phone: lease, model: ChatCompletionsActionModel(settings), config: config)
+        let loop = AgentLoop(phone: lease, model: LiveControlModel(planner: ChatCompletionsActionModel(settings)), config: config)
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
             do {

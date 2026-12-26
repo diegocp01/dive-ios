@@ -220,3 +220,109 @@ private actor FakeLivePhone: PhoneControl, LiveLockChecking {
     }
     func perform(_ action: Action, decidedFrom observation: Observation) async throws { actions += 1 }
 }
+
+private struct OfflinePlanner: ActionModel {
+    let name = "offline"
+    func actions(for request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+        AsyncThrowingStream { stream in
+            stream.yield(.action(.done(summary: "planner")))
+            stream.finish()
+        }
+    }
+}
+
+private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping {
+    var screen: Observation
+    var taps = [ScreenElement]()
+    var pointActions = 0
+    init(_ screen: Observation) { self.screen = screen }
+    func change(_ value: Observation) { screen = value }
+    func liveLockState() async throws -> Bool? { false }
+    func observe(includeImage: Bool) async throws -> Observation {
+        if includeImage { throw RunnerError.invalidResponse("dimensions disagree") }
+        return screen
+    }
+    func tapNamed(_ element: ScreenElement, in bundleID: String) async throws {
+        guard bundleID == screen.appBundleID else { throw CancellationError() }
+        taps.append(element)
+    }
+    func perform(_ action: Action, decidedFrom observation: Observation) async throws { pointActions += 1 }
+}
+
+extension LiveTests {
+    private var keypad: Observation {
+        var keys = (0...9).map { digit in
+            ScreenElement(index: digit, kind: "Key", label: String(digit), identifier: "key-\(digit)",
+                          x: 10, y: Double(digit * 45), width: 60, height: 40)
+        }
+        keys.append(.init(index: 10, kind: "StaticText", label: "7", x: 120, y: 50, width: 80, height: 32))
+        keys.append(.init(index: 11, kind: "Button", label: "Next", x: 120, y: 200, width: 70, height: 40))
+        return Observation(jpeg: nil, width: 669, height: 951, elements: keys, appBundleID: "test.keypad")
+    }
+
+    func testNamedCommandsNeedOneLiteralControl() {
+        func match(_ text: String, _ screen: Observation) -> Action? {
+            LiveControlModel.selection(for: .init(instruction: text, observation: screen))
+        }
+        for text in ["Put number 7", "Please press seven.", "Can you tap on the digit seven?", "Enter 7"] {
+            XCTAssertEqual(match(text, keypad), .tap(element: 7))
+        }
+        XCTAssertEqual(match("Tap Next", keypad), .tap(element: 11))
+        for text in ["Tap seven twice", "Press 7 and go home", "Don't press 7", "Enter 77", "Tap 7+", "How do I tap 7?"] {
+            XCTAssertNil(match(text, keypad))
+        }
+        var screen = keypad
+        screen.keyboardVisible = true
+        XCTAssertNil(match("Tap 7", screen))
+        screen = keypad
+        screen.elements.append(.init(index: 12, kind: "Button", label: "7", x: 90, y: 10, width: 50, height: 50))
+        guard case .done = match("Tap 7", screen) else { return XCTFail("Ambiguous control") }
+        screen = keypad
+        screen.elements.append(.init(index: 12, kind: "SecureTextField", label: "", x: 90, y: 10, width: 50, height: 50))
+        guard case .done = match("Enter 7", screen) else { return XCTFail("Secure screen") }
+    }
+
+    func testNamedTapAvoidsPointsAndCannotRepeat() async throws {
+        let phone = NamedPhone(keypad)
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Put number seven")
+        let screen = try await lease.observe(includeImage: true)
+        try await lease.perform(.tap(element: 7), decidedFrom: screen)
+        do { try await lease.perform(.tap(element: 7), decidedFrom: screen); XCTFail() } catch is CancellationError {}
+        do { try await lease.perform(.tapPoint(x: 5, y: 5), decidedFrom: screen); XCTFail() } catch is LivePhone.ChangedScreen {}
+        let sent = await phone.taps
+        let raw = await phone.pointActions
+        XCTAssertEqual(sent, [keypad.elements[7]])
+        XCTAssertEqual(raw, 0)
+    }
+
+    func testNamedTapRechecksTargetAndRetainsVisualGuard() async throws {
+        let phone = NamedPhone(keypad)
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Tap Next")
+        var screen = try await lease.observe(includeImage: true)
+        let old = screen
+        screen.elements.removeLast()
+        await phone.change(screen)
+        do { try await lease.perform(.tap(element: 11), decidedFrom: old); XCTFail() } catch is LivePhone.ChangedScreen {}
+        let other = LivePhone(phone, frames: LiveFrames(), instruction: "Press the top left corner")
+        do { _ = try await other.observe(includeImage: true); XCTFail() } catch RunnerError.invalidResponse {}
+        let sent = await phone.taps
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testLiteralModelNeverRepeatsOrInventsSuccess() async throws {
+        let model = LiveControlModel(planner: OfflinePlanner())
+        func first(_ request: ModelRequest) async throws -> Action? {
+            for try await event in model.actions(for: request) {
+                if case let .action(step) = event { return step }
+            }
+            return nil
+        }
+        let complex = try await first(.init(instruction: "Press 7 then 8", observation: keypad))
+        XCTAssertEqual(complex, .done(summary: "planner"))
+        let tap = try await first(.init(instruction: "Press 7", observation: keypad))
+        XCTAssertEqual(tap, .tap(element: 7))
+        let next = try await first(.init(instruction: "Press 7", observation: keypad,
+                                         history: [.init(action: .tap(element: 7), outcome: "not tapped: target changed")]))
+        XCTAssertEqual(next, .done(summary: "Tap not confirmed."))
+    }
+}

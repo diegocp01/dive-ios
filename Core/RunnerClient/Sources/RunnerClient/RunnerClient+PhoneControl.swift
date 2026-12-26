@@ -32,7 +32,7 @@ extension RunnerClient: PhoneControl {
         // After rotation those can disagree with the live accessibility tree.
         if let width = image?.width, let height = image?.height,
            width != screen.width || height != screen.height {
-            throw RunnerError.invalidResponse("Screen and runner dimensions disagree. Hold Duo steady and repeat the command.")
+            throw RunnerError.invalidResponse("Screen and runner dimensions disagree. Keep your iPhone in the same position and repeat the command.")
         }
         return Observation(
             jpeg: image?.jpeg, width: screen.width, height: screen.height,

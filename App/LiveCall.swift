@@ -11,8 +11,13 @@ protocol LiveLockChecking: Sendable {
     func liveLockState() async throws -> Bool?
 }
 
-protocol LiveNamedTapping: Sendable {
+protocol LiveNamedTapping: PhoneControl {
+    func observeNamedControls() async throws -> Observation
     func tapNamed(_ element: ScreenElement, in bundleID: String) async throws
+}
+
+extension LiveNamedTapping {
+    func observeNamedControls() async throws -> Observation { try await observe(includeImage: false) }
 }
 
 extension RunnerClient: LiveLockChecking, LiveNamedTapping {
@@ -161,12 +166,13 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         // A named control can be resolved entirely by XCTest. Keep the
         // screenshot geometry check for every visual planning request.
         let mode = lock.withLock { route }
+        if !includeImage && (mode == .named || mode == .controls) {
+            return try await readNamed(revision)
+        }
         if includeImage, mode == .controls { return try await controlsOnly(revision) }
         if includeImage, mode != .visual, phone is any LiveNamedTapping,
            LiveControlModel.command(instruction) != nil {
-            let controls = try await phone.observe(includeImage: false)
-            try check()
-            guard frames.revision == revision else { throw ChangedScreen() }
+            let controls = try await readNamed(revision)
             let hasMatch = selection(on: controls) != nil
             let named = lock.withLock {
                 if route == .undecided { route = hasMatch ? .named : .visual }
@@ -188,11 +194,17 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         }
     }
 
-    private func controlsOnly(_ revision: Int) async throws -> Observation {
-        let screen = try await phone.observe(includeImage: false)
+    private func readNamed(_ revision: Int) async throws -> Observation {
+        guard let native = phone as? any LiveNamedTapping else { throw ChangedScreen() }
+        let screen = try await native.observeNamedControls()
         try check()
-        guard frames.revision == revision, screen.jpeg == nil,
-              LiveControlModel.canUseControls(on: screen), !screen.elements.isEmpty else { throw ChangedScreen() }
+        guard frames.revision == revision, screen.jpeg == nil else { throw ChangedScreen() }
+        return screen
+    }
+
+    private func controlsOnly(_ revision: Int) async throws -> Observation {
+        let screen = try await readNamed(revision)
+        guard LiveControlModel.canUseControls(on: screen), !screen.elements.isEmpty else { throw ChangedScreen() }
         lock.withLock { route = .controls }
         return screen
     }

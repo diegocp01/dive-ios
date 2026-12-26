@@ -454,3 +454,47 @@ final class FakeRunnerTests: XCTestCase {
         }
     }
 }
+
+extension FakeRunnerTests {
+    func testNamedWindowRestoresClippedControlsOnly() async throws {
+        let visible = """
+        Application, {{0, 0}, {400, 800}}
+          Window, {{0, 0}, {800, 400}}
+            Key, label: '9', id: 'nine', {{310, 200}, {130, 40}}
+        """
+        let full = visible + """
+
+            Key, label: 'Delete', id: 'back', {{460, 200}, {130, 40}}
+            Button, label: 'Reset', id: 'reset', {{610, 200}, {130, 40}}
+            StaticText, label: 'Hidden', {{500, 30}, {30, 30}}
+            Button, label: 'Outside', {{810, 80}, {80, 40}}
+        """
+        let runner = try await FakeRunner { call in
+            guard call.method == "page_source" else { return .rpcError(code: -32601, message: "Unexpected") }
+            let source = call.params["visible_only"] == false ? full : visible
+            return .result(["source": .string(source), "bundle_id": "test.app"])
+        }
+        defer { runner.stop() }
+        let client = runner.client()
+        let controls = try await client.observeNamedControls()
+        XCTAssertNil(controls.jpeg)
+        XCTAssertEqual(controls.width, 800)
+        XCTAssertEqual(controls.elements.map(\.label), ["9", "Delete", "Reset"])
+        XCTAssertEqual(controls.elements.map(\.index), [1, 2, 3])
+        let normal = try await client.observe(includeImage: false)
+        XCTAssertEqual(normal.width, 400)
+        XCTAssertEqual(normal.elements.map(\.label), ["9"])
+    }
+
+    func testTransposedWindowCannotMixForegroundApps() async throws {
+        let runner = try await FakeRunner { call in
+            let bundle: JSONValue = call.params["visible_only"] == false ? "test.new" : "test.old"
+            return .result(["source": "Application, {{0, 0}, {400, 800}}\n  Window, {{0, 0}, {800, 400}}",
+                            "bundle_id": bundle])
+        }
+        defer { runner.stop() }
+        await assertThrows(RunnerError.invalidResponse("The app changed while reading controls.")) {
+            _ = try await runner.client().observeNamedControls()
+        }
+    }
+}

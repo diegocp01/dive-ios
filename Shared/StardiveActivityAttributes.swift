@@ -6,17 +6,6 @@ import Foundation
 struct StardiveActivityAttributes: ActivityAttributes {
     enum Phase: String, Codable, Hashable {
         case listening, thinking, acting, confirming, done, error
-
-        var symbol: String {
-            switch self {
-            case .listening: "waveform"
-            case .thinking: "ellipsis"
-            case .acting: "hand.tap.fill"
-            case .confirming: "exclamationmark.circle.fill"
-            case .done: "checkmark.circle.fill"
-            case .error: "xmark.octagon.fill"
-            }
-        }
     }
 
     struct ContentState: Codable, Hashable {

@@ -4,6 +4,7 @@ import AVFoundation
 import RunnerClient
 import enum RunnerClient.JSONValue
 import StardiveProtocol
+import UIKit
 
 /// Only the paired helper supplies lock state. A missing reply is distinct
 /// from a locked phone. Both must stop the request.
@@ -403,6 +404,9 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     }
 }
 
+/// What a Live call is doing, for display only. Nothing in the call depends on it.
+enum LiveActivity { case connecting, ready, thinking, acting, interrupted }
+
 @MainActor
 final class LiveCall {
     private let peer = LivePeer()
@@ -424,6 +428,9 @@ final class LiveCall {
     private var preparing: (request: LiveTurns.Request, lease: LivePhone, task: Task<Void, Never>)?
     private var action: (id: String, lease: LivePhone, loop: AgentLoop, task: Task<Void, Never>)?
 
+    var activity: ((LiveActivity) -> Void)?
+    var levels: ((Double, Double) -> Void)?
+    private var metering: Task<Void, Never>?
     var progress: ((String) -> Void)?
     var timing: ((String) -> Void)?
     var update: ((String, String, String) -> Void)?
@@ -512,6 +519,20 @@ final class LiveCall {
         }
     }
 
+    /// Audio levels drive the form while Dive is on screen. In other apps nothing is measured.
+    private func meter() {
+        metering = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                guard let self, !closed else { return }
+                guard UIApplication.shared.applicationState == .active else { continue }
+                let level = await peer.levels()
+                guard !Task.isCancelled, !closed else { return }
+                levels?(level.microphone, level.reply)
+            }
+        }
+    }
+
     private func cancelPreparation() {
         preparing?.lease.revoke()
         preparing?.task.cancel()
@@ -537,6 +558,8 @@ final class LiveCall {
                 }
             }
             if allowsActions { progress?("Dive Touch ready") }
+            activity?(.ready)
+            meter()
             update?("Live", allowsActions ? "Ask me to open an app." : "Ask about your screen.", "")
         case "session.closed": end(nil)
         case "error", "session.error": end(.connection)
@@ -566,6 +589,7 @@ final class LiveCall {
 
     private func run(_ request: LiveTurns.Request, phone: any PhoneControl & LiveLockChecking) {
         progress?("Checking with Dive Touch")
+        activity?(.thinking)
         if preparing?.request != request { cancelPreparation() }
         let pending = preparing
         preparing = nil
@@ -623,6 +647,7 @@ final class LiveCall {
                     return
                 }
                 if status.phase == .acting { progress?("Dive Touch · Acting") }
+                activity?(status.phase == .acting ? .acting : .thinking)
                 update?("Live · \(status.label)", request.text, turns.output)
             }
         }
@@ -638,6 +663,7 @@ final class LiveCall {
             timing?(String(format: "Transcript to first action · %.2f s", delay))
         }
         progress?(status)
+        activity?(.ready)
         peer.report(request.id, "Phone status: \(result)")
         update?("Live", request.text, result)
     }
@@ -654,6 +680,7 @@ final class LiveCall {
         Task { await previous.loop.stop() }
         if report {
             progress?("Interrupted by speech")
+            activity?(.interrupted)
             peer.report(previous.id, "Interrupted. No further steps requested.")
         }
     }
@@ -672,6 +699,7 @@ final class LiveCall {
         connecting?.cancel()
         timer?.cancel()
         videoCheck?.cancel()
+        metering?.cancel()
         if let interrupt { NotificationCenter.default.removeObserver(interrupt) }
         screen.stop()
         planning.invalidateAndCancel()

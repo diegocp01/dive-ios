@@ -46,6 +46,8 @@ final class SessionController: ObservableObject {
     @Published private(set) var paired = SecretStore.get(.runner) != nil
     @Published private(set) var checking = false
     @Published private(set) var touchStatus = ""
+    /// The display size Dive Touch last reported, for diagnostics.
+    @Published private(set) var touchScreen = ""
     @Published private(set) var lastReply = ""
     @Published var useCloud = UserDefaults.standard.bool(forKey: "duoCloud") {
         didSet { UserDefaults.standard.set(useCloud, forKey: "duoCloud") }
@@ -61,7 +63,7 @@ final class SessionController: ObservableObject {
     var online: Bool { hasKey && useCloud }
 
     enum StartSheet: String, Identifiable {
-        case settings, live
+        case settings, live, connection
         var id: String { rawValue }
     }
     @Published var startSheet: StartSheet?
@@ -103,6 +105,20 @@ final class SessionController: ObservableObject {
     @Published private(set) var liveProgress = ""
     @Published private(set) var liveTiming = ""
     @Published private(set) var live: LiveCall?
+    @Published private(set) var liveActivity = LiveActivity.connecting
+    @Published private(set) var replyLevel = 0.0
+    private var calm: Task<Void, Never>?
+
+    /// An interruption is a moment, not a state. Return to listening unless something new began.
+    private func follow(_ activity: LiveActivity) {
+        calm?.cancel()
+        liveActivity = activity
+        guard activity == .interrupted else { return }
+        calm = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+            self?.liveActivity = .ready
+        }
+    }
     private let mic = MicCapture()
     private var appleSpeech: SpeechPipeline?
     private var inputMonitor: AudioInputMonitor?
@@ -251,6 +267,21 @@ final class SessionController: ObservableObject {
                 guard let self, let call, self.live === call else { return }
                 self.liveTiming = value
             }
+            liveActivity = .connecting
+            call.activity = { [weak self, weak call] activity in
+                guard let self, let call, self.live === call else { return }
+                self.follow(activity)
+            }
+            call.levels = { [weak self, weak call] microphone, reply in
+                guard let self, let call, self.live === call else { return }
+                // Speech rarely passes half scale. Match the gain of the Talk meter.
+                let input = Float(min(1, microphone * 3)), output = min(1, reply * 3)
+                if self.level != input { self.level = input }
+                // Fall gently, so a pause between words still reads as speaking.
+                let held = max(output, self.replyLevel * 0.72)
+                let next = held < 0.01 ? 0 : held
+                if self.replyLevel != next { self.replyLevel = next }
+            }
             call.progress = { [weak self, weak call] progress in
                 guard let self, let call, self.live === call else { return }
                 self.liveProgress = progress
@@ -311,6 +342,9 @@ final class SessionController: ObservableObject {
         liveProgress = ""
         live?.close()
         live = nil
+        calm?.cancel()
+        liveActivity = .connecting
+        replyLevel = 0
         dismissPointer()
         log.clear()
         utterances.removeAll()
@@ -378,7 +412,8 @@ final class SessionController: ObservableObject {
             let info = try await client.call("device_info")
             let w = Int(info["point_width"]?.doubleValue ?? 0)
             let h = Int(info["point_height"]?.doubleValue ?? 0)
-            touchStatus = w > 0 && h > 0 ? "Connected · Unlocked · \(w) × \(h) pt" : "Connected · Unlocked"
+            touchStatus = "Connected and unlocked."
+            touchScreen = w > 0 && h > 0 ? "\(w) × \(h) pt" : ""
         } catch {
             touchStatus = ""
             problem = describe(error)

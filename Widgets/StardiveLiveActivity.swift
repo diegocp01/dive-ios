@@ -16,21 +16,15 @@ struct StardiveWidgetsBundle: WidgetBundle {
 struct StardiveLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: StardiveActivityAttributes.self) { context in
-            ExpandedCard(state: context.state)
+            LockScreenCard(state: context.state)
                 .padding(16)
-                .activityBackgroundTint(.black.opacity(0.85))
-                .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    PointerIcon(state: context.state, height: 40)
-                        .font(.title2)
-                        .padding(.leading, 6)
+                    SessionMark(state: context.state, height: 40).padding(.leading, 6)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.label)
-                        .font(.headline)
-                        .lineLimit(1)
+                    Text(context.state.shortLabel).font(.headline).lineLimit(1).frame(minHeight: 44)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     SessionButton(state: context.state)
@@ -44,102 +38,134 @@ struct StardiveLiveActivity: Widget {
                         .padding(.horizontal, 6)
                 }
             } compactLeading: {
-                PointerIcon(state: context.state, height: 24)
+                SessionMark(state: context.state, height: 22)
             } compactTrailing: {
-                Text(context.state.countdown.map { "\(context.state.label) \($0)" } ?? context.state.label)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .frame(maxWidth: 92)
+                CompactStatus(state: context.state)
             } minimal: {
-                PointerIcon(state: context.state, height: 24)
+                SessionMark(state: context.state, height: 22)
             }
-            .keylineTint(phaseTint(for: context.state.phase))
+            .keylineTint(DivePalette.depth(for: context.state.phase.mood))
         }
     }
 }
 
-private func phaseTint(for phase: StardiveActivityAttributes.Phase) -> Color {
-    switch phase {
-    case .listening: .cyan
-    case .thinking: .indigo
-    case .acting: .blue
-    case .confirming: .orange
-    case .done: .green
-    case .error: .red
+private extension StardiveActivityAttributes.Phase {
+    var mood: DiveMood {
+        switch self {
+        case .listening: .listening
+        case .thinking: .thinking
+        case .acting: .acting
+        case .confirming: .confirming
+        case .done: .idle
+        case .error: .failed
+        }
     }
 }
 
-private struct PointerIcon: View {
+private extension StardiveActivityAttributes.ContentState {
+    /// The mark already says this is Dive, so "Live · Tapping" becomes "Tapping" where space is short.
+    var shortLabel: String { label.replacing("Live · ", with: "") }
+}
+
+/// Words where the island is wide enough. Some displays hold it upright and only a symbol fits.
+private struct CompactStatus: View {
+    let state: StardiveActivityAttributes.ContentState
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(state.countdown.map { "\(state.shortLabel) \($0)" } ?? state.shortLabel)
+                .font(.caption.weight(.semibold)).monospacedDigit().lineLimit(1).fixedSize()
+            narrow
+        }
+        .frame(maxWidth: 92)
+    }
+
+    @ViewBuilder private var narrow: some View {
+        if let seconds = state.countdown {
+            Text("\(seconds)").font(.body.weight(.semibold)).monospacedDigit().foregroundStyle(DivePalette.attention)
+        } else {
+            Image(systemName: symbol).font(.footnote.weight(.semibold)).accessibilityLabel(state.shortLabel)
+        }
+    }
+
+    private var symbol: String {
+        switch state.phase {
+        case .listening: "waveform"
+        case .thinking: "ellipsis"
+        case .acting: "hand.tap.fill"
+        case .confirming: "exclamationmark"
+        case .done: "checkmark"
+        case .error: "xmark"
+        }
+    }
+}
+
+/// The same form as the main screen. While Dive points at something, a small outline of the
+/// display takes its place and shows where.
+private struct SessionMark: View {
     let state: StardiveActivityAttributes.ContentState
     let height: CGFloat
 
     var body: some View {
         if let x = state.pointerX, let y = state.pointerY, state.phase != .error && state.phase != .confirming {
-            let width = height * 0.60
-            RoundedRectangle(cornerRadius: height * 0.16)
-                .strokeBorder(.white.opacity(0.68), lineWidth: 1.2)
+            let width = height * 0.60, dot = max(6, height * 0.2)
+            RoundedRectangle(cornerRadius: height * 0.18, style: .continuous)
+                .strokeBorder(.primary.opacity(0.7), lineWidth: 1.5)
                 .frame(width: width, height: height)
                 .overlay(alignment: .topLeading) {
-                    Circle().fill(.mint).frame(width: 6, height: 6)
-                        .offset(x: (width - 6) * x, y: (height - 6) * y)
+                    Circle().fill(DivePalette.accent).frame(width: dot, height: dot)
+                        .offset(x: (width - dot) * x, y: (height - dot) * y)
                 }
+                .accessibilityElement()
                 .accessibilityLabel("Last target, \(Int(100*x)) percent across, \(Int(100*y)) percent down")
         } else {
-            PhaseIcon(phase: state.phase)
+            DiveFormStill(mood: state.phase.mood).frame(height: height)
         }
     }
 }
 
-private struct PhaseIcon: View {
-    let phase: StardiveActivityAttributes.Phase
-
-    var body: some View {
-        Image(systemName: phase.symbol)
-            .foregroundStyle(phaseTint(for: phase))
-            .contentTransition(.symbolEffect(.replace))
-    }
-}
-
-/// Cancel while a risky action counts down; otherwise Stop, which ends the session.
+/// Cancel while a risky action counts down. Otherwise Stop, which ends the session.
 private struct SessionButton: View {
     let state: StardiveActivityAttributes.ContentState
 
     var body: some View {
         if let seconds = state.countdown {
-            Button(intent: CancelConfirmationIntent()) {
-                Label("Cancel (\(seconds))", systemImage: "xmark")
-                    .font(.caption.weight(.semibold))
-            }
-            .tint(.orange)
+            Button(intent: CancelConfirmationIntent()) { face("Cancel \(seconds)", nil, DivePalette.attention) }
+                .buttonStyle(.plain)
         } else {
-            Button(intent: StopSessionIntent()) {
-                Label("Stop", systemImage: "stop.fill")
-                    .font(.caption.weight(.semibold))
-            }
-            .tint(.red)
+            Button(intent: StopSessionIntent()) { face("Stop", "stop.fill", DivePalette.alert) }
+                .buttonStyle(.plain)
         }
+    }
+
+    private func face(_ title: String, _ symbol: String?, _ tint: Color) -> some View {
+        HStack(spacing: 6) {
+            if let symbol { Image(systemName: symbol).imageScale(.small) }
+            Text(title).lineLimit(1)
+        }
+            .fixedSize()
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(tint)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .background(.primary.opacity(0.1), in: .capsule)
     }
 }
 
-private struct ExpandedCard: View {
+private struct LockScreenCard: View {
     let state: StardiveActivityAttributes.ContentState
 
     var body: some View {
-        HStack(spacing: 12) {
-            PhaseIcon(phase: state.phase)
-                .font(.title2)
+        HStack(spacing: 14) {
+            SessionMark(state: state, height: 44).frame(width: 55)
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.label)
-                    .font(.headline)
-                    .foregroundStyle(.white)
+                Text(state.label).font(.headline)
                 if !state.heard.isEmpty {
-                    Text(state.heard)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(2)
+                    Text(state.heard).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
-            Spacer()
+            Spacer(minLength: 8)
             SessionButton(state: state)
         }
     }

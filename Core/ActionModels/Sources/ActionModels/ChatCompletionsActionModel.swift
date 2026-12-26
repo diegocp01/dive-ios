@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 import StardiveProtocol
 
@@ -32,6 +33,8 @@ public struct ChatCompletionsActionModel: ActionModel {
         public var timeout: TimeInterval
         /// Whether the screenshot is sent. Without it the model decides from the element list.
         public var sendsScreenshot: Bool
+        /// True only for a client that checks the paired helper before each read and action.
+        public var checksLockBeforeObservation = false
         /// The space the model is shown positions in and writes `tap_xy` in. Emitted point taps
         /// are always in screen points.
         public var coordinates: ModelCoordinates
@@ -119,11 +122,23 @@ public struct ChatCompletionsActionModel: ActionModel {
         } else {
             userContent = .string(text)
         }
+        var instructions = ActionPrompt.system(coordinates: configuration.coordinates)
+        if configuration.checksLockBeforeObservation {
+            instructions += """
+
+            The paired helper reported an unlocked phone before this observation. It rechecks
+            before acting and blocks actions on lock. A dark, blank or missing screenshot
+            alone does not establish a lock. Never guess or ask for a passcode. For an explicit
+            request to navigate to a named app, use open directly, then verify the app from
+            the next observation. For screen targets require visible evidence. If the screen
+            is protected or actually shows a lock screen, stop and leave it to the user.
+            """
+        }
         var body: [String: JSONValue] = [
             "model": .string(configuration.model),
             "stream": true,
             "messages": [
-                ["role": "system", "content": .string(ActionPrompt.system(coordinates: configuration.coordinates))],
+                ["role": "system", "content": .string(instructions)],
                 ["role": "user", "content": userContent],
             ],
         ]

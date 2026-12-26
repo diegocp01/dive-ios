@@ -16,11 +16,47 @@ extension RunnerClient: LiveLockChecking {
     }
 }
 
+/// Only a complete launch request with a unique local app name can skip
+/// visual planning. Other utterances go through the full action loop.
+enum LiveLaunch {
+    static func name(in speech: String) -> String? {
+        let text = speech.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let launch = #/^(?:hey,? )?(?:(?:can|could|would) you )?(?:please )?(?:take me to|go to|open|launch|switch to) (?:the )?([\p{L}\p{N}][\p{L}\p{N} .'&+-]{0,60}?)(?: app)?(?:,? please)?$/#
+        guard let match = text.wholeMatch(of: launch) else { return nil }
+        return String(match.1)
+    }
+
+    static func uniqueID(for name: String, apps: [RunnerClientApp]) -> String? {
+        let ids = Set(apps.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            .map(\.id).filter { !$0.isEmpty })
+        return ids.count == 1 ? ids.first : nil
+    }
+
+    struct RunnerClientApp {
+        let name: String
+        let id: String
+    }
+}
+
+extension RunnerClient {
+    func liveAppID(named name: String) async throws -> String? {
+        let response = try await call("list_apps", ["element_type": "all", "text": .string(name)])
+        let apps = response["apps"]?.arrayValue?.compactMap { entry -> LiveLaunch.RunnerClientApp? in
+            guard let name = entry["name"]?.stringValue, let id = entry["bundle_id"]?.stringValue else { return nil }
+            return .init(name: name, id: id)
+        } ?? []
+        return LiveLaunch.uniqueID(for: name, apps: apps)
+    }
+}
+
 /// A new lease for every utterance. Revoke synchronously before cancelling
 /// the loop, including if a runner read is still in flight.
 final class LivePhone: PhoneControl, @unchecked Sendable {
     private let lock = NSLock()
     private var revoked = false
+    private var sent = 0
+    var sentActions: Int { lock.withLock { sent } }
     private let phone: any PhoneControl & LiveLockChecking
     private let frames: LiveFrames
 
@@ -55,6 +91,19 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         try check()
     }
 
+    func tryLaunch(_ speech: String) async throws -> Bool? {
+        guard let runner = phone as? RunnerClient, let name = LiveLaunch.name(in: speech) else { return nil }
+        try await checkUnlock()
+        guard let id = try await runner.liveAppID(named: name) else { return nil }
+        try await checkUnlock()
+        let result = try await runner.call("launch_app", ["bundle_id": .string(id)])
+        lock.withLock { sent += 1 }
+        try await checkUnlock()
+        guard result["foreground_app"]?.stringValue == id else { return false }
+        let screen = try await observe(includeImage: false)
+        return screen.appBundleID == id
+    }
+
     func observe(includeImage: Bool) async throws -> Observation {
         try check()
         try await checkUnlock()
@@ -83,6 +132,8 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         }
         try await checkUnlock()
         try await phone.perform(action, decidedFrom: old)
+        if case .wait = action { return }
+        lock.withLock { sent += 1 }
     }
 
     struct ChangedScreen: LocalizedError {
@@ -239,8 +290,21 @@ final class LiveCall {
         config.showPointer = { [weak self] pin in
             await self?.show(pin, for: request.id)
         }
-        let loop = AgentLoop(phone: lease, model: DiveModel(key: key), config: config)
+        var settings = ChatCompletionsActionModel.openAI(apiKey: key).configuration
+        settings.checksLockBeforeObservation = true
+        let loop = AgentLoop(phone: lease, model: ChatCompletionsActionModel(settings), config: config)
         let task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                if let verified = try await lease.tryLaunch(request.text) {
+                    self?.finish(request, result: verified ? "The requested app is in front." : "Launch sent. Couldn't verify the foreground app.",
+                                 status: verified ? "App opened · Verified" : "Launch unverified")
+                    return
+                }
+            } catch {
+                self?.finish(request, result: "App launch stopped. No automatic retry.", status: "Launch stopped")
+                return
+            }
             guard !Task.isCancelled else { return }
             await loop.handle(utterance: request.text)
             var began = false
@@ -251,11 +315,9 @@ final class LiveCall {
                 if status.phase == .done || status.phase == .error || status.phase == .listening {
                     let result = status.phase == .listening ? "Gesture issued. Check the current screen."
                         : "\(status.label). \(status.detail)"
-                    cancelAction(report: false)
-                    if let failure = screen.frames.failure { end(failure); return }
-                    progress?(status.phase == .error ? "Action stopped" : "Action request finished")
-                    peer.report(request.id, "Phone status: \(result)")
-                    update?("Live", request.text, result)
+                    let count = lease.sentActions
+                    let label = count == 0 ? "Reply only · No action sent" : "Actions sent · \(count)"
+                    finish(request, result: "\(label). \(result)", status: status.phase == .error ? "Action stopped" : label)
                     return
                 }
                 if status.phase == .acting { progress?("Dive Touch · Acting") }
@@ -263,6 +325,15 @@ final class LiveCall {
             }
         }
         action = (request.id, lease, loop, task)
+    }
+
+    private func finish(_ request: LiveTurns.Request, result: String, status: String) {
+        guard !Task.isCancelled, action?.id == request.id else { return }
+        cancelAction(report: false)
+        if let failure = screen.frames.failure { end(failure); return }
+        progress?(status)
+        peer.report(request.id, "Phone status: \(result)")
+        update?("Live", request.text, result)
     }
 
     private func show(_ pin: ScreenPointer, for id: String) {
@@ -275,7 +346,10 @@ final class LiveCall {
         previous.lease.revoke()
         previous.task.cancel()
         Task { await previous.loop.stop() }
-        if report { progress?("Interrupted by speech"); peer.report(previous.id, "Interrupted. No further steps requested.") }
+        if report {
+            progress?("Interrupted by speech")
+            peer.report(previous.id, "Interrupted. No further steps requested.")
+        }
     }
 
     private func end(_ reason: LiveFailure?) {

@@ -114,6 +114,21 @@ final class LiveTests: XCTestCase {
         XCTAssertFalse(peer.enabled)
     }
 
+    func testDirectLaunchNeedsACompleteRequestAndAnExactUniqueName() {
+        let apps = [LiveLaunch.RunnerClientApp(name: "My Timer", id: "test.timer"),
+                    .init(name: "My Timer Pro", id: "test.pro")]
+        for line in ["Take me to My Timer.", "Hey, can you go to My Timer?", "Open the My Timer app"] {
+            let name = LiveLaunch.name(in: line)
+            XCTAssertEqual(name, "my timer")
+            XCTAssertEqual(LiveLaunch.uniqueID(for: name ?? "", apps: apps), "test.timer")
+        }
+        XCTAssertNil(LiveLaunch.uniqueID(for: "Timer", apps: apps))
+        XCTAssertNil(LiveLaunch.uniqueID(for: "My Timer", apps: apps + [.init(name: "My Timer", id: "other")]))
+        for line in ["How do I open My Timer?", "Don't open My Timer", "Open My Timer and start it"] {
+            XCTAssertNil(LiveLaunch.uniqueID(for: LiveLaunch.name(in: line) ?? "", apps: apps))
+        }
+    }
+
     func testLockStateCheckedAgainBeforeActing() async throws {
         for state: Bool? in [true, nil] {
             let phone = FakeLivePhone()
@@ -137,6 +152,7 @@ final class LiveTests: XCTestCase {
         let lease = LivePhone(phone, frames: frames)
         var old = try await lease.observe(includeImage: false)
         try await lease.perform(.tapPoint(x: 1, y: 1), decidedFrom: old)
+        XCTAssertEqual(lease.sentActions, 1)
         old.width += 1
         do { try await lease.perform(.tapPoint(x: 1, y: 1), decidedFrom: old); XCTFail() }
         catch is LivePhone.ChangedScreen {}

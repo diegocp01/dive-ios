@@ -1,3 +1,4 @@
+// Modified for Dive to register tap_named_control. See vendor/VENDORED.md.
 // Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds `tap_points` and `type.check_existing`.
 // Every change to this file is described in vendor/VENDORED.md.
 
@@ -107,6 +108,17 @@ struct RPCMethodRegistry {
                 RPCParamDef(name: "fast", type: "boolean", required: false, description: "Use fast mode (bypasses quiescence waiting)"),
             ],
             returns: "{message, screen:{coordinate_space, point_width, point_height, scale}}"
+        ),
+        RPCMethodDef(
+            name: "tap_named_control",
+            description: "Dive addition. Tap a unique hittable named control in the foreground app using XCTest.",
+            params: [
+                RPCParamDef(name: "bundle_id", type: "string", required: true, description: "Expected foreground app"),
+                RPCParamDef(name: "element_kind", type: "string", required: true, description: "Exact control type such as Button, Key, Tab or Link"),
+                RPCParamDef(name: "label", type: "string", required: true, description: "Exact accessibility label"),
+                RPCParamDef(name: "identifier", type: "string", required: true, description: "Exact accessibility identifier"),
+            ],
+            returns: "{tapped}"
         ),
         RPCMethodDef(
             name: "tap_points",

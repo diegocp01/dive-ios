@@ -139,6 +139,8 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
     private var reaction: (@Sendable (Action) -> Observation?)?
     private var gate: Gate?
     private var gateHonoursCancellation = false
+    private var resized: Observation?
+    func resizeBeforeNextAction(to screen: Observation) { lock.withLock { resized = screen } }
     private var nextPerformFailure: String?
     private var nextObserveFailure: String?
     private var clock: TestClock?
@@ -244,6 +246,10 @@ final class FakePhone: PhoneControl, @unchecked Sendable {
         beginRequest()
         defer { endRequest() }
         started.append(action)
+        if let resized = lock.withLock({ defer { self.resized = nil }; return self.resized }) {
+            screen = resized
+            throw LayoutChangedBeforeDispatch()
+        }
         let (gate, honoursCancellation, failure) = lock.withLock { () -> (Gate?, Bool, String?) in
             defer { nextPerformFailure = nil }
             return (self.gate, gateHonoursCancellation, nextPerformFailure)

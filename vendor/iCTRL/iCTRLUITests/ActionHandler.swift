@@ -437,10 +437,13 @@ class ActionHandler {
             }
             if let err = systemAlertBlocks() { return (nil, err) }
         }
+        if method == "tap_named_control" { return tapNamedControl(params) }
         if method == "tap_points" { return tapPoints(params) }
         let cmd = ActionCommand(method: method, params: params)
         readFrame = nil
-        if let t = cmd.elementType, let raws = Self.typeFilterRaws(t), raws.isEmpty {
+        // App enumeration uses "all" to include system apps. It isn't an AX type.
+        let allApps = (method == "list_apps" || method == "installed_apps") && cmd.elementType?.lowercased() == "all"
+        if !allApps, let t = cmd.elementType, let raws = Self.typeFilterRaws(t), raws.isEmpty {
             return (nil, JSONRPCError(code: -32602, message:
                 "Unknown element_type '\(t)'. Use a type name as page_source prints it — e.g. Button, StaticText, " +
                 "TextField (also matches SearchField/SecureTextField), SearchField, Cell, Image, Switch, Link, " +
@@ -1142,7 +1145,7 @@ class ActionHandler {
         "launch_app", "list_apps", "lock", "long_press", "open", "open_url",
         "page", "page_down", "page_source", "page_up", "reset", "resolve_app",
         "screenshot", "scroll", "scroll_to", "scroll_to_element", "search_app",
-        "search_apps", "snapshot_bench", "swipe", "tap", "tap_element", "tap_points",
+        "search_apps", "snapshot_bench", "swipe", "tap", "tap_element", "tap_named_control", "tap_points",
         "screen_text", "ocr", "terminate_app", "type", "ui_tree", "unlock", "view_tree", "wait",
     ]
 
@@ -1817,6 +1820,38 @@ class ActionHandler {
             "message": .string("Tapped at (\(x), \(y))"),
             "screen": coordinateHint,
         ], nil)
+    }
+
+    /// Dive asks XCTest to resolve the control on its own display. Never
+    /// translate a frame between displays or retry an uncertain tap.
+    private func tapNamedControl(_ params: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
+        let allowed: [String: XCUIElement.ElementType] = [
+            "Key": .key, "Button": .button, "Cell": .cell, "Link": .link, "Tab": .tab,
+            "MenuItem": .menuItem, "MenuButton": .menuButton, "ToolbarButton": .toolbarButton,
+            "PopUpButton": .popUpButton, "DisclosureTriangle": .disclosureTriangle
+        ]
+        guard let bid = params?["bundle_id"]?.stringValue, !bid.isEmpty, bid != "com.apple.springboard",
+              let kind = params?["element_kind"]?.stringValue, let type = allowed[kind],
+              let label = params?["label"]?.stringValue, let id = params?["identifier"]?.stringValue,
+              !label.isEmpty || !id.isEmpty else { return (nil, .serverError("Invalid named control.")) }
+        guard !LockStateMonitor.shared().isLocked, resolveForegroundBundleId() == bid else {
+            return (nil, .serverError("Foreground unavailable."))
+        }
+        var dispatched = false
+        let raised = ObjCException.catching {
+            let target = XCUIApplication(bundleIdentifier: bid)
+            let predicate = NSPredicate(format: "label == %@ AND identifier == %@", label, id)
+            let matches = target.descendants(matching: type).matching(predicate)
+            guard matches.count == 1 else { return }
+            let control = matches.firstMatch
+            guard control.safeIsHittable, target.state == .runningForeground,
+                  self.systemAlertBlocks() == nil, self.resolveForegroundBundleId() == bid,
+                  !LockStateMonitor.shared().isLocked else { return }
+            control.tap()
+            dispatched = true
+        }
+        guard raised == nil, dispatched else { return (nil, .serverError("Named tap unconfirmed.")) }
+        return (["tapped": .bool(true)], nil)
     }
 
     /// Stardive addition (vendor/VENDORED.md). Taps `points` ([[x, y], …] in points) in order,

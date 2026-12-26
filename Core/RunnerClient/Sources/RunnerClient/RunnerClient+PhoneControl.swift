@@ -2,12 +2,27 @@
 import Foundation
 import StardiveProtocol
 
+extension RunnerError {
+    /// No coordinate derived from this observation can be trusted.
+    public static let displayMismatch = RunnerError.invalidResponse("Screen and runner dimensions disagree. Keep your iPhone in the same position and repeat the command.")
+}
+
 extension RunnerClient: PhoneControl {
     /// Reads the screen: the visible element tree (`page_source{visible_only: true}`) and, when
     /// `includeImage` is true, a JPEG at one pixel per point fetched at the same time. Elements are
     /// chosen, labelled and numbered as `ElementList` describes. `capturedAt` is when the requests
     /// were sent.
     public func observe(includeImage: Bool) async throws -> Observation {
+        try await readScreen(includeImage: includeImage, namedOnly: false)
+    }
+
+    /// Only for fresh XCTest control lookups. These frames are never a
+    /// coordinate space for gestures, screenshots or device_info.
+    public func observeNamedControls() async throws -> Observation {
+        try await readScreen(includeImage: false, namedOnly: true)
+    }
+
+    private func readScreen(includeImage: Bool, namedOnly: Bool) async throws -> Observation {
         let sentAt = Date()
         async let page = call("page_source", ["visible_only": true])
         let image = includeImage ? try await screenshot() : nil
@@ -28,15 +43,37 @@ extension RunnerClient: PhoneControl {
         }
         let nodes = PageSource.parse(source)
         let screen = try await screen(root: nodes.first { $0.kind == "Application" })
+        // A portrait application frame can contain a landscape window.
+        // The helper's SpringBoard viewport may have culled entire columns.
+        if namedOnly, let window = ElementList.rotatedWindow(in: nodes),
+           let bundle = tree["bundle_id"]?.stringValue, !bundle.isEmpty, bundle != "com.apple.springboard" {
+            try Task.checkCancellation()
+            let page = try await call("page_source", ["visible_only": false, "max_children": 201, "max_depth": 30])
+            guard page["bundle_id"]?.stringValue == bundle, let raw = page["source"]?.stringValue else {
+                throw RunnerError.invalidResponse("The app changed while reading controls.")
+            }
+            let full = PageSource.parse(raw)
+            guard ElementList.rotatedWindow(in: full) == window else {
+                throw RunnerError.invalidResponse("The window changed while reading controls.")
+            }
+            guard !full.contains(where: { $0.kind == "SecureTextField" && $0.frame.intersection(window) != nil }) else {
+                throw RunnerError.invalidResponse("Complete secure input by hand.")
+            }
+            let keyboard = tree["keyboard"]?["visible"]?.boolValue == true ||
+                page["keyboard"]?["visible"]?.boolValue == true || full.contains { $0.kind == "Keyboard" }
+            return Observation(jpeg: nil, width: window.width, height: window.height,
+                               elements: ElementList.namedElements(visible: nodes, full: full, window: window),
+                               appBundleID: bundle, keyboardVisible: keyboard, capturedAt: sentAt)
+        }
         // iCTRL uses the same cached dimensions to resize screenshots and validate taps.
         // After rotation those can disagree with the live accessibility tree.
         if let width = image?.width, let height = image?.height,
            width != screen.width || height != screen.height {
-            throw RunnerError.invalidResponse("Screen and runner dimensions disagree. Keep your iPhone in the same position and repeat the command.")
+            throw RunnerError.displayMismatch
         }
         return Observation(
             jpeg: image?.jpeg, width: screen.width, height: screen.height,
-            elements: ElementList.elements(from: nodes, screen: screen),
+            elements: ElementList.elements(from: nodes, screen: screen, inferKeys: !namedOnly),
             appBundleID: tree["bundle_id"]?.stringValue ?? "",
             keyboardVisible: tree["keyboard"]?["visible"]?.boolValue ?? nodes.contains { $0.kind == "Keyboard" },
             capturedAt: sentAt)

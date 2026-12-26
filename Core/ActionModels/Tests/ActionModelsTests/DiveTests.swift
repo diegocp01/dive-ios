@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import XCTest
 import StardiveProtocol
 @testable import ActionModels
@@ -26,6 +27,17 @@ final class DiveTests: XCTestCase {
                            .tap(element: 1))
         }
         XCTAssertNil(DiveModel.direct(.init(instruction: "Do not press 7", observation: observation)))
+    }
+
+    func testLockContextOnlyForGuardedRequests() throws {
+        for enabled in [true, false] {
+            var config = ChatCompletionsActionModel.openAI(apiKey: "test-only").configuration
+            config.checksLockBeforeObservation = enabled
+            let request = try ChatCompletionsActionModel(config).makeURLRequest(
+                for: .init(instruction: "Open an app", observation: .init(jpeg: nil, width: 440, height: 956, elements: [])))
+            let body = try XCTUnwrap(request.httpBody)
+            XCTAssertEqual(String(decoding: body, as: UTF8.self).contains("helper reported an unlocked phone"), enabled)
+        }
     }
 
     func testProviderIsolation() throws {

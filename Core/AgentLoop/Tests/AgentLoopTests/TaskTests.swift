@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import XCTest
 import StardiveProtocol
 @testable import AgentLoop
@@ -86,6 +87,22 @@ final class TaskTests: XCTestCase {
     }
 
     // MARK: Stale batches
+
+    func testLayoutChangeBeforeTouchDiscardsRemainingStepsAndReplans() async {
+        let h = Harness(screen: Screens.calculator)
+        var changed = Screens.calculator
+        swap(&changed.width, &changed.height)
+        h.phone.resizeBeforeNextAction(to: changed)
+        h.model.reply(.tap(element: 2), .tap(element: 5), .done(summary: "stale"))
+        h.model.reply(.tap(element: 3), .done(summary: "updated"))
+        await h.say("Press the visible key")
+        await h.backToListening()
+        XCTAssertEqual(h.phone.performed.values, [.tap(element: 3)])
+        XCTAssertEqual(h.model.requests.count, 2)
+        XCTAssertEqual(h.model.requests.values.last?.observation.width, changed.width)
+        XCTAssertTrue(h.model.requests.values.last?.history.first?.outcome.hasPrefix("not performed") == true)
+    }
+
 
     func testActionsWrittenForAScreenThatATapChangedAreDropped() async {
         let h = Harness()

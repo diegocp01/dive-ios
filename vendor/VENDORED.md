@@ -1,4 +1,4 @@
-This source distribution includes the runner subset only. The original Stardive notes below refer to the full tree. Dive additionally modifies iCTRLUITests.swift for mandatory local pairing and ActionHandler.swift to refresh geometry and check the dimensions of tap batches, holds, double taps and drag paths. Dive gestures with expected dimensions also stop when a system alert covers the app. DiveTouch.yml builds a standalone runner.
+This source distribution includes the runner subset only. The original Stardive notes below refer to the full tree. Dive additionally modifies iCTRLUITests.swift for mandatory local pairing and ActionHandler.swift to refresh geometry and check the dimensions of tap batches, holds, double taps and drag paths. Dive gestures with expected dimensions also stop when a system alert covers the app. The app list accepts its documented all-apps filter without treating it as an accessibility element type. DiveTouch.yml builds a standalone runner.
 
 # Vendored code
 
@@ -19,6 +19,12 @@ git clone https://github.com/OpenMinis/iCTRL /tmp/iCTRL
 git -C /tmp/iCTRL checkout bd053710b614963fe9dfd50862b596ec791bc7f6
 diff -ru -x .git /tmp/iCTRL vendor/iCTRL
 ```
+
+## `tap_named_control`
+
+Dive adds this method to OpenMinis iCTRL in ActionHandler.swift, iCTRLUITests.swift,
+RPCMethod.swift and JSONRPCServer.swift. It resolves a single hittable key, button, tab, cell, link or menu control
+in the unlocked foreground app and uses XCTest to tap it without point conversion.
 
 ## `tap_points`
 

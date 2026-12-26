@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreImage
 #if canImport(ScreenCaptureKit)
 @preconcurrency import ScreenCaptureKit
 #endif
@@ -9,36 +10,94 @@ import WebRTC
 final class LiveFrames: NSObject, @unchecked Sendable {
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
-    private var changed = false
-    private var failed = false
-    private var lastSent: TimeInterval = -.infinity
+    private var received = Date.distantPast
+    private static let encoder = CIContext(options: [.cacheIntermediates: false])
 
-    func invalidate() {
-        lock.withLock { failed = true; latest = nil }
+    /// Context for the planner only. Never treat video pixels as tap
+    /// coordinates. Do not consume WebRTC's pending frame or wait for a new one.
+    func referenceImage(since read: Date) -> Data? {
+        let snapshot: (CVPixelBuffer, Int)? = lock.withLock {
+            guard let latest, stopped == nil, pausedAt == nil,
+                  received >= read, resizedAt <= read else { return nil }
+            return (latest, generation)
+        }
+        guard let (buffer, version) = snapshot else { return nil }
+        let jpeg = Self.encoder.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer),
+            colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:])
+        return revision == version ? jpeg : nil
     }
 
-    func store(_ frame: CVPixelBuffer) {
+    private var changed = false
+    private var pausedAt: TimeInterval?
+    private var dimensions: (Int, Int)?
+    private var contentSize: CGSize?
+    private var resizedAt = Date.distantPast
+    private var generation = 0
+
+    func layoutChanged(since date: Date) -> Bool { lock.withLock { resizedAt > date } }
+    private static let grace: TimeInterval = 3
+
+    // App switches can temporarily suspend display output. Release the old
+    // surface immediately. Neither idle nor another pause restarts the clock.
+    func pause(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.withLock {
+            guard stopped == nil, pausedAt == nil else { return }
+            latest = nil
+            changed = false
+            pausedAt = now
+            generation += 1
+        }
+    }
+
+    func expirePause(now: TimeInterval) {
+        lock.withLock {
+            if let pausedAt, now - pausedAt >= Self.grace, stopped == nil { stopped = .pauseTimeout }
+        }
+    }
+
+    var revision: Int? { lock.withLock { stopped == nil && pausedAt == nil ? generation : nil } }
+    private var stopped: LiveFailure?
+    private var lastSent: TimeInterval = -.infinity
+
+    func invalidate(_ reason: LiveFailure = .capture) {
+        lock.withLock { stopped = stopped ?? reason; latest = nil }
+    }
+
+    var failure: LiveFailure? { lock.withLock { stopped } }
+
+    func store(_ frame: CVPixelBuffer, content: CGSize? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard RTCCVPixelBuffer.supportedPixelFormats().contains(NSNumber(value: CVPixelBufferGetPixelFormatType(frame)))
         else { invalidate(); return }
         lock.withLock {
-            guard !failed else { return }
-            if let latest, CVPixelBufferGetWidth(latest) != CVPixelBufferGetWidth(frame) ||
-                CVPixelBufferGetHeight(latest) != CVPixelBufferGetHeight(frame) {
-                failed = true
-                self.latest = nil
+            guard stopped == nil else { return }
+            if let pausedAt, now - pausedAt >= Self.grace {
+                stopped = .pauseTimeout
                 return
             }
+            let size = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame))
+            // A fold or rotation can change the active content rectangle
+            // even if the encoder continues receiving fixed-size buffers.
+            let area = content.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+            if let dimensions, dimensions != size || (area != nil && contentSize != nil && area != contentSize) {
+                generation += 1
+                resizedAt = Date()
+                latest = nil
+            }
+            if let area { contentSize = area }
+            dimensions = size
+            pausedAt = nil
             latest = frame
+            received = Date()
             changed = true
         }
     }
 
-    var valid: Bool { lock.withLock { !failed } }
-    var ready: Bool { lock.withLock { !failed && latest != nil } }
+    var valid: Bool { lock.withLock { stopped == nil } }
+    var ready: Bool { lock.withLock { stopped == nil && latest != nil } }
 
     func next(now: TimeInterval) -> CVPixelBuffer? {
         lock.withLock {
-            guard !failed, changed || now - lastSent >= 1 else { return nil }
+            guard stopped == nil, changed || now - lastSent >= 1 else { return nil }
             changed = false
             lastSent = now
             return latest
@@ -58,17 +117,21 @@ extension LiveFrames: SCStreamOutput, SCStreamDelegate {
             switch status {
             case .complete, .started: break
             case .idle: return
+            case .suspended, .blank: pause(); return
             default: invalidate(); return
             }
         }
         guard sample.isValid, let frame = sample.imageBuffer else { return }
-        store(frame)
+        let rect = (info?.first?[.contentRect] as? CGRect) ??
+            (info?.first?[.contentRect] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+        store(frame, content: rect?.integral.size)
     }
 }
 
 @MainActor
 final class LiveScreen: NSObject, SCContentSharingPickerObserver {
     let frames = LiveFrames()
+    var capturing: Bool { stream?.isCapturing == true }
     private let picker = SCContentSharingPicker.shared
     private var stream: SCStream?
     private var selection: SCContentFilter?
@@ -139,6 +202,7 @@ final class LiveScreen {
     let frames = LiveFrames()
     var selected: (() -> Void)?
     var ended: ((LiveFailure?) -> Void)?
+    var capturing: Bool { false }
     func present() throws { throw LiveFailure.unavailable }
     func start() async throws { throw LiveFailure.unavailable }
     func stop() { frames.invalidate() }

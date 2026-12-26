@@ -693,7 +693,11 @@ public actor AgentLoop {
                         try Task.checkCancellation()
                     }
                     emit(.acting(action, detail: heard(in: turn)))
-                    try await perform(together, decidedFrom: observation, turn: &turn)
+                    do {
+                        try await perform(together, decidedFrom: observation, turn: &turn)
+                    } catch is LayoutChangedBeforeDispatch {
+                        return .lookAgain(afterTouching: touchedPhone)
+                    }
                     expectsEditor = together.last.flatMap { observation.target(of: $0)?.editorKind } != nil
                     if trustAfter != .asObserved { turn.unconfirmedEditor = nil }
                     touchedPhone = true
@@ -860,6 +864,11 @@ public actor AgentLoop {
             } else {
                 try await phone.perform(taps: actions, decidedFrom: observation)
             }
+        } catch let change as LayoutChangedBeforeDispatch where actions.count == 1 {
+            try Task.checkCancellation()
+            record(CompletedStep(action: actions[0], target: target(actions[0]),
+                                 outcome: "not performed: layout changed before dispatch"), for: turn.assignmentID)
+            throw change
         } catch {
             if Task.isCancelled {
                 unsettledSince = clock.now()

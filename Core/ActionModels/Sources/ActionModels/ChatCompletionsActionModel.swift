@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 import StardiveProtocol
 
@@ -32,6 +33,8 @@ public struct ChatCompletionsActionModel: ActionModel {
         public var timeout: TimeInterval
         /// Whether the screenshot is sent. Without it the model decides from the element list.
         public var sendsScreenshot: Bool
+        /// True only for a client that checks the paired helper before each read and action.
+        public var checksLockBeforeObservation = false
         /// The space the model is shown positions in and writes `tap_xy` in. Emitted point taps
         /// are always in screen points.
         public var coordinates: ModelCoordinates
@@ -119,11 +122,37 @@ public struct ChatCompletionsActionModel: ActionModel {
         } else {
             userContent = .string(text)
         }
+        var instructions = ActionPrompt.system(coordinates: configuration.coordinates)
+        if configuration.checksLockBeforeObservation {
+            instructions += """
+
+            The paired helper reported an unlocked phone before this observation. It rechecks
+            before acting and blocks actions on lock. A dark, blank or missing screenshot
+            alone does not establish a lock. Never guess or ask for a passcode. For an explicit
+            request to navigate to a named app, use open directly, then verify the app from
+            the next observation. For screen targets require visible evidence. If the screen
+            is protected or actually shows a lock screen, stop and leave it to the user.
+            """
+        }
+        if configuration.checksLockBeforeObservation && request.observation.jpeg == nil {
+            instructions += """
+
+            Only the numbered accessibility list is available. Use open for a named app
+            and tap <n> for a unique Key or Button. Never use coordinates. Complete
+            every requested step in order. For a stable keypad emit the full sequence
+            of known key taps on separate lines, including the final operation when
+            required. The client checks each target again. For navigation or changing
+            controls, stop the batch and inspect the next list before continuing.
+            Use the original instruction and action history to resume where you left
+            off. Do not repeat completed steps. When the result is visible, report it.
+            If the result is absent from the list, ask Live to read the shared display.
+            """
+        }
         var body: [String: JSONValue] = [
             "model": .string(configuration.model),
             "stream": true,
             "messages": [
-                ["role": "system", "content": .string(ActionPrompt.system(coordinates: configuration.coordinates))],
+                ["role": "system", "content": .string(instructions)],
                 ["role": "user", "content": userContent],
             ],
         ]

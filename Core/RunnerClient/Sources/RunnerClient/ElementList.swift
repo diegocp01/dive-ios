@@ -1,3 +1,4 @@
+// Modified for Dive from Stardive. See NOTICE.
 import Foundation
 import StardiveProtocol
 
@@ -20,7 +21,33 @@ import StardiveProtocol
 /// Labels carry the state a model needs: a switch reads "Airplane Mode (off)", a text or text
 /// field with a value "Edit field (0)". Line breaks in labels become spaces.
 enum ElementList {
-    static func elements(from nodes: [PageNode], screen: Frame) -> [ScreenElement] {
+    static func rotatedWindow(in nodes: [PageNode]) -> Frame? {
+        guard let app = nodes.first, app.kind == "Application",
+              app.frame.width > 0, app.frame.height > 0, app.frame.width != app.frame.height else { return nil }
+        let windows = nodes.filter { $0.kind == "Window" && $0.depth == app.depth + 1 }
+        let bounds = Frame(x: 0, y: 0, width: app.frame.height, height: app.frame.width)
+        guard windows.contains(where: { $0.frame == bounds }),
+              !windows.contains(where: { $0.frame == app.frame }) else { return nil }
+        return bounds
+    }
+
+    /// Keep the visible content and recover only real, in-window
+    /// controls. Never expose offscreen text or inferred keys to this path.
+    static func namedElements(visible: [PageNode], full: [PageNode], window: Frame) -> [ScreenElement] {
+        let original = elements(from: visible, screen: window, inferKeys: false)
+        var result = original
+        for control in elements(from: full, screen: window, inferKeys: false) {
+            guard control.supportsNamedTap,
+                  !original.contains(where: { $0.kind == control.kind && $0.label == control.label &&
+                      $0.identifier == control.identifier && Frame(of: $0) == Frame(of: control) }) else { continue }
+            var added = control
+            added.index = result.count + 1
+            result.append(added)
+        }
+        return result
+    }
+
+    static func elements(from nodes: [PageNode], screen: Frame, inferKeys: Bool = true) -> [ScreenElement] {
         var listed: [ScreenElement] = []
         var ancestors: [Ancestor] = []
         for (index, input) in nodes.enumerated() {
@@ -54,7 +81,7 @@ enum ElementList {
                                         width: visible.width, height: visible.height))
             entry.listedLabel = rawLabel
         }
-        return addingUnlistedKeys(to: listed)
+        return inferKeys ? addingUnlistedKeys(to: listed) : listed
     }
 
     /// Embedded pickers can restart their coordinate system at (0, 0). Require both a

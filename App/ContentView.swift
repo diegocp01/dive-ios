@@ -5,6 +5,8 @@ import AgentLoop
 struct ContentView: View {
     @EnvironmentObject private var session: SessionController
     @State private var settings = false
+    @State private var liveConsent = false
+    @State private var liveSelection: Bool?
     @State private var typed = ""
     @FocusState private var typing: Bool
     private func sendText() {
@@ -70,7 +72,7 @@ struct ContentView: View {
                     }
                     Spacer(minLength: 8)
                     VStack(spacing: 14) {
-                        if session.isRunning {
+                        if session.isRunning && session.live == nil {
                             HStack {
                                 TextField("Type a request", text: $typed).focused($typing)
                                     .multilineTextAlignment(.leading).submitLabel(.send).onSubmit(sendText)
@@ -79,7 +81,8 @@ struct ContentView: View {
                                     .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }.padding(12).background(.white.opacity(0.08), in: Capsule())
                         }
-                        Label(session.online ? "Terra · Screen and transcript sharing" : "On device · Basic commands",
+                        Label(session.live.map { $0.allowsActions ? "Screen + mic · Actions on" : "Screen + mic · Read only" }
+                              ?? (session.online ? "Terra · Screen and transcript sharing" : "On device · Basic commands"),
                               systemImage: session.online ? "cloud" : "iphone")
                             .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                         Button {
@@ -89,7 +92,7 @@ struct ContentView: View {
                                 else { await session.start() }
                             }
                         } label: {
-                            Label(active ? "Stop listening" : session.checking ? "Connecting…" : session.paired ? "Talk" : "Connect",
+                            Label(active ? (session.live == nil ? "Stop listening" : "Stop Live") : session.checking ? "Connecting…" : session.paired ? "Talk" : "Connect",
                                   systemImage: active ? "stop.fill" : session.paired ? "waveform" : "link")
                                 .font(.title3.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 13)
                         }
@@ -97,13 +100,19 @@ struct ContentView: View {
                         .buttonStyle(.borderedProminent).tint(active ? .red : mint)
                         .foregroundStyle(active ? .white : .black)
                         .disabled(session.isStopping || session.checking)
+                        if !active && session.online {
+                            Button { liveConsent = true } label: {
+                                Label("Start Live", systemImage: "rectangle.inset.filled.and.person.filled")
+                                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+                            }.buttonStyle(.bordered).disabled(!session.canConfigure)
+                        }
                         if active {
                             if session.speaking {
                                 Button("Skip reply") { session.stopReply() }
                             } else {
                                 Text("Say “Stop listening” to end voice input.").font(.footnote)
                             }
-                            if session.online && session.memoryEnabled {
+                            if session.live == nil && session.online && session.memoryEnabled {
                                 Button("Clear session memory") { Task { await session.forget() } }
                                     .font(.footnote)
                             }
@@ -125,9 +134,50 @@ struct ContentView: View {
         .multilineTextAlignment(.center)
         .background(LinearGradient(colors: [Color(red: 0.03,green: 0.11,blue: 0.14),.black], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
         .tint(mint)
+        .sheet(isPresented: $liveConsent, onDismiss: {
+            guard let actions = liveSelection else { return }
+            liveSelection = nil
+            Task { await session.startLive(actions: actions) }
+        }) {
+            LiveConsent(paired: session.paired) { actions in
+                liveSelection = actions
+                liveConsent = false
+            }
+        }
         .sheet(isPresented: $settings) { SettingsView().disabled(!session.canConfigure) }
         .onChange(of: session.isRunning) { _, active in if !active { typed = "" } }
         .onChange(of: session.canConfigure) { _, idle in if !idle { settings = false } }
+    }
+}
+
+private struct LiveConsent: View {
+    let paired: Bool
+    let choose: (Bool?) -> Void
+    @State private var actions = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Label("Screen and microphone", systemImage: "waveform.circle.fill").font(.headline)
+                    Text("OpenAI receives live video of your entire display and microphone audio, even in other apps. Hide notifications and stop before opening private screens.")
+                    Text("GPT-Live replies aloud and remembers this call. Use headphones. Stop Live or end screen sharing to disconnect.")
+                }
+                Section {
+                    Toggle("Allow phone actions", isOn: $actions).disabled(!paired)
+                    Text(actions
+                         ? "Dive Touch can tap, swipe and type. Terra receives spoken requests, screenshots and controls. Nearby voices can trigger actions. Stay present."
+                         : paired ? "Read only. Ask questions about what you see." : "Read only. Connect Dive Touch first to enable actions.")
+                }
+                Section {
+                    Text("About $0.07 per active minute plus any Terra calls. Live ends after 10 minutes.")
+                    Button("Share screen and microphone") { choose(actions) }
+                        .font(.headline).frame(maxWidth: .infinity)
+                }
+            }
+            .navigationTitle("Start Live")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { choose(nil) } } }
+        }
     }
 }
 

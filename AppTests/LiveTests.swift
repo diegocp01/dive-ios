@@ -1,0 +1,142 @@
+import XCTest
+import CoreVideo
+import StardiveProtocol
+@testable import Stardive
+
+final class LiveTests: XCTestCase {
+    private func event(_ json: String) throws -> LiveEvent {
+        try JSONDecoder().decode(LiveEvent.self, from: Data(json.utf8))
+    }
+
+    private var delegation: LiveEvent {
+        get throws {
+            try event(#"{"type":"session.delegation.created","offset_ms":1800,"delegation":{"target":"client","id":"d1"}}"#)
+        }
+    }
+
+    func testClientCommandWaitsForSpeechAndConsumesItOnce() throws {
+        var turns = LiveTurns()
+        turns.append(try event(#"{"type":"session.input_transcript.delta","delta":"Open","start_ms":800,"end_ms":1200}"#), now: 1)
+        XCTAssertTrue(turns.accept(try delegation, now: 1.3))
+        turns.append(try event(#"{"type":"session.input_transcript.delta","delta":" Clock","start_ms":1200,"end_ms":1800}"#), now: 1.7)
+        XCTAssertNil(turns.take(now: 2.1))
+        XCTAssertEqual(turns.take(now: 2.5), .init(id: "d1", text: "Open Clock"))
+        XCTAssertFalse(turns.accept(try delegation, now: 2.6))
+        XCTAssertNil(turns.take(now: 3))
+        XCTAssertTrue(turns.input.isEmpty)
+    }
+
+    func testAssistantOrScreenAloneCannotAct() throws {
+        var turns = LiveTurns()
+        turns.append(try event(#"{"type":"session.output_transcript.delta","delta":"Open Clock","start_ms":800,"end_ms":1800}"#), now: 1)
+        XCTAssertTrue(turns.accept(try delegation, now: 1.2))
+        XCTAssertNil(turns.take(now: 2))
+        XCTAssertEqual(turns.take(now: 6)?.text, "")
+        XCTAssertEqual(turns.output, "Open Clock")
+        XCTAssertFalse(turns.accept(try event(#"{"type":"session.delegation.created","offset_ms":1800,"delegation":{"id":"b","target":"responses"}}"#), now: 6))
+    }
+
+    func testRejectsDelayedOrUnrelatedSpeech() throws {
+        for (time, finish) in [(1, 1800), (6, 9000)] {
+            var turns = LiveTurns()
+            turns.append(try event(#"{"type":"session.input_transcript.delta","delta":"Tap","start_ms":1200,"end_ms":\#(finish)}"#), now: Double(time))
+            XCTAssertTrue(turns.accept(try delegation, now: 6.2))
+            XCTAssertEqual(turns.take(now: 7.2)?.text, "")
+        }
+    }
+
+    func testNewTurnCannotInheritPendingDelegation() throws {
+        var turns = LiveTurns()
+        turns.append(try event(#"{"type":"session.input_transcript.delta","delta":"Open","start_ms":0,"end_ms":400}"#), now: 1)
+        XCTAssertTrue(turns.accept(try delegation, now: 1.2))
+        turns.append(try event(#"{"type":"session.input_transcript.delta","delta":"Tap","start_ms":1800,"end_ms":2200}"#), now: 1.8)
+        XCTAssertEqual(turns.take(now: 2.6)?.text, "")
+    }
+
+    func testOnlyNewestFrameSurvivesAndResizeStopsSharing() throws {
+        let frames = LiveFrames()
+        func make(_ width: Int) throws -> CVPixelBuffer {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, 100, kCVPixelFormatType_32BGRA, nil, &buffer)
+            return try XCTUnwrap(buffer)
+        }
+        let current = try make(60)
+        frames.store(try make(60))
+        frames.store(current)
+        XCTAssertTrue(frames.next(now: 1) === current)
+        XCTAssertNil(frames.next(now: 1.3))
+        XCTAssertTrue(frames.next(now: 2) === current)
+        frames.store(try make(70))
+        XCTAssertFalse(frames.valid)
+        XCTAssertNil(frames.next(now: 3))
+    }
+
+    func testVoiceStopWinsOverDelegation() throws {
+        var turns = LiveTurns()
+        XCTAssertTrue(turns.accept(try delegation, now: 1))
+        turns.append(try event(#"{"type":"session.input_transcript.delta","delta":" Stop listening.","start_ms":800,"end_ms":1800}"#), now: 1.3)
+        XCTAssertTrue(turns.stopRequested)
+        XCTAssertEqual(turns.take(now: 2)?.text, "")
+    }
+
+    func testFixedDestinationAndVideoAnswer() throws {
+        let request = try LiveAPI.request(key: "test-only", offer: "example", actions: false)
+        XCTAssertEqual(request.url?.absoluteString, "https://api.openai.com/v1/live/sessions")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-only")
+        let body = try XCTUnwrap(request.httpBody)
+        XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("test-only"))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let session = try XCTUnwrap(json["session"] as? [String: Any])
+        XCTAssertEqual(session["model"] as? String, "gpt-live-1.2")
+        XCTAssertEqual(json["transport"] as? [String: String], ["type":"webrtc", "sdp":"example"])
+        let video = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=rtpmap:102 H264/90000\r\n"
+        func answer(_ sdp: String, _ status: Int = 201) throws -> String {
+            try LiveAPI.answer(data: JSONSerialization.data(withJSONObject: ["transport":["sdp":sdp]]), status: status)
+        }
+        XCTAssertEqual(try answer(video), video)
+        for code in [302, 401, 403, 429, 500] { XCTAssertThrowsError(try answer(video, code)) }
+        for invalid in ["v=0", video.replacingOccurrences(of: "video 9", with: "video 0"),
+                        video.replacingOccurrences(of: "recvonly", with: "inactive")] {
+            XCTAssertThrowsError(try answer(invalid))
+        }
+    }
+
+    @MainActor
+    func testNativeOfferIsMutedWithSendOnlyH264AndEvents() async throws {
+        let peer = LivePeer()
+        defer { peer.close() }
+        let sdp = try await peer.makeOffer()
+        XCTAssertFalse(peer.enabled)
+        for part in ["m=audio", "opus/48000", "m=video", "H264/90000", "a=sendonly", "m=application"] {
+            XCTAssertTrue(sdp.contains(part), "Missing \(part)")
+        }
+        peer.close()
+        XCTAssertFalse(peer.enabled)
+    }
+
+    func testRevocationAndScreenChangesBlockGestures() async throws {
+        let phone = FakeLivePhone()
+        let frames = LiveFrames()
+        let lease = LivePhone(phone, frames: frames)
+        var old = try await lease.observe(includeImage: false)
+        try await lease.perform(.tapPoint(x: 1, y: 1), decidedFrom: old)
+        old.width += 1
+        do { try await lease.perform(.tapPoint(x: 1, y: 1), decidedFrom: old); XCTFail() }
+        catch is LivePhone.ChangedScreen {}
+        lease.revoke()
+        do { try await lease.perform(.home, decidedFrom: old); XCTFail() } catch is CancellationError {}
+        let another = LivePhone(phone, frames: frames)
+        frames.invalidate()
+        do { try await another.perform(.home, decidedFrom: old); XCTFail() } catch is CancellationError {}
+        let total = await phone.actions
+        XCTAssertEqual(total, 1)
+    }
+}
+
+private actor FakeLivePhone: PhoneControl {
+    var actions = 0
+    func observe(includeImage: Bool) async throws -> Observation {
+        Observation(jpeg: nil, width: 300, height: 600, elements: [], appBundleID: "test")
+    }
+    func perform(_ action: Action, decidedFrom observation: Observation) async throws { actions += 1 }
+}

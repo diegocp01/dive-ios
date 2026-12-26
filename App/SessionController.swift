@@ -74,6 +74,7 @@ final class SessionController: ObservableObject {
         }
     }
 
+    @Published private(set) var live: LiveCall?
     private let mic = MicCapture()
     private var appleSpeech: SpeechPipeline?
     private var inputMonitor: AudioInputMonitor?
@@ -213,6 +214,59 @@ final class SessionController: ObservableObject {
         }
     }
 
+    /// Only the foreground consent sheet calls this. Shortcuts always start Talk.
+    func startLive(actions: Bool) async {
+        guard canConfigure, online, UIApplication.shared.isProtectedDataAvailable,
+              let key = SecretStore.get(.openai) else { return }
+        isStarting = true
+        defer { startup = nil; isStarting = false }
+        problem = ""
+        label = "Preparing Live"
+        let startup = Task { [self] in
+            guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
+            try Task.checkCancellation()
+            let runner = actions ? try await connectRunner() : nil
+            try Task.checkCancellation()
+            await island.start(.init(phase: .thinking, label: "Preparing Live", heard: ""))
+            try Task.checkCancellation()
+            guard island.isShowing else {
+                throw ControlFailure(message: "Enable Live Activities for Dive so you can stop sharing from other apps.")
+            }
+            let call = LiveCall(key: key, phone: runner)
+            live = call
+            call.update = { [weak self, weak call] title, speech, reply in
+                guard let self, let call, self.live === call else { return }
+                self.lastReply = reply
+                self.show(.listening, title, heard: speech)
+            }
+            call.preview = { [weak self, weak call] pin in
+                guard let call, self?.live === call else { return }
+                self?.preview(pin)
+            }
+            call.finished = { [weak self, weak call] message in
+                Task { @MainActor in
+                    guard let self, let call, self.live === call else { return }
+                    self.problem = message
+                    await self.stop()
+                }
+            }
+            show(.thinking, "Choose your screen", heard: "Approve sharing in the iOS picker.")
+            try call.start()
+        }
+        self.startup = startup
+        do {
+            try await startup.value
+            guard !startup.isCancelled else { throw CancellationError() }
+            isRunning = true
+            island.watchForEnd { [weak self] in await self?.stop() }
+        } catch {
+            if !startup.isCancelled { problem = describe(error) }
+            await teardown()
+            await island.end()
+            label = "Idle"
+        }
+    }
+
     func stop() async {
         if let startup {
             startup.cancel()
@@ -229,6 +283,8 @@ final class SessionController: ObservableObject {
     }
 
     private func teardown() async {
+        live?.close()
+        live = nil
         dismissPointer()
         log.clear()
         utterances.removeAll()
@@ -519,6 +575,11 @@ final class SessionController: ObservableObject {
         self.heard = heard
         let pin = pointer?.targets.last
         let guidance = pointer?.guidance == true && (phase == .listening || phase == .done)
+        if let live {
+            island.set(.init(phase: phase, label: label, heard: live.allowsActions ? "Screen + mic · Actions on" : "Screen + mic · Read only",
+                             pointerX: pin?.x, pointerY: pin?.y))
+            return
+        }
         island.set(.init(phase: phase, label: guidance ? "Pointing" : label,
                          heard: guidance ? (pointer?.caption ?? heard) : heard, countdown: countdown,
                          pointerX: pin?.x, pointerY: pin?.y))

@@ -1,0 +1,459 @@
+// Modified for Dive from Stardive. See NOTICE.
+import ActionModels
+import AgentLoop
+import AVFoundation
+import Combine
+import Foundation
+import RunnerClient
+import UIKit
+import StardiveProtocol
+
+/// One voice session: microphone and speech in, actions on the phone, Dynamic Island out.
+@MainActor
+final class SessionController: ObservableObject {
+    typealias Phase = StardiveActivityAttributes.Phase
+
+    enum Failure: Error, CustomStringConvertible {
+        case microphoneDenied
+        var description: String {
+            switch self {
+            case .microphoneDenied: "Microphone access was denied."
+            }
+        }
+    }
+
+    static let shared = SessionController()
+
+    @Published private(set) var hasKey = SecretStore.get(.openai) != nil
+    @Published private(set) var paired = SecretStore.get(.runner) != nil
+    @Published private(set) var checking = false
+    @Published private(set) var touchStatus = ""
+    @Published private(set) var lastReply = ""
+    @Published var useCloud = UserDefaults.standard.bool(forKey: "duoCloud") {
+        didSet { UserDefaults.standard.set(useCloud, forKey: "duoCloud") }
+    }
+    var online: Bool { hasKey && useCloud }
+
+    @Published private(set) var isStarting = false
+    @Published private(set) var isStopping = false
+    @Published private(set) var isRunning = false
+    var canConfigure: Bool { !checking && !isRunning && !isStarting && !isStopping }
+    @Published private(set) var phase: Phase = .listening
+    @Published private(set) var label = "Idle"
+    @Published private(set) var heard = ""
+    @Published private(set) var utterances: [String] = []
+    @Published private(set) var problem = ""
+    @Published private(set) var level: Float = 0
+
+    @Published private(set) var pointer: ScreenPointer?
+    private var clearPreview: Task<Void, Never>?
+
+    func dismissPointer() {
+        clearPreview?.cancel()
+        pointer = nil
+        show(phase, label, heard: heard)
+    }
+
+    private func preview(_ pin: ScreenPointer) {
+        guard isRunning else { return }
+        clearPreview?.cancel()
+        pointer = pin
+        show(phase, label, heard: heard)
+        clearPreview = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(pin.guidance ? 45 : 20)) } catch { return }
+            self?.dismissPointer()
+        }
+    }
+
+    private let mic = MicCapture()
+    private var appleSpeech: SpeechPipeline?
+    private var inputMonitor: AudioInputMonitor?
+    private var speechName = "off"
+    private let island = IslandController()
+    private var loop: AgentLoop?
+    private var phone: RunnerClient?
+    private var work: [Task<Void, Never>] = []
+    private var meter: Timer?
+    private var startup: Task<Void, Error>?
+    private var lastSpeech = Date()
+    private var modelName = ""
+    private var lastTask: TaskMetrics?
+    private var log = SessionLog()
+
+    private init() {
+        DiveProvisioning.prepare()
+        settingsDidChange()
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.stop() }
+        }
+        NotificationCenter.default.addObserver(forName: .stardiveStopRequested, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.stop() }
+        }
+        NotificationCenter.default.addObserver(forName: .stardiveCancelRequested, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.loop?.cancelPendingConfirmation() }
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    func settingsDidChange() {
+        if canConfigure {
+            hasKey = SecretStore.get(.openai) != nil
+            if !hasKey { useCloud = false }
+            problem = ""
+        }
+    }
+
+    /// `listening: false` starts a test session: the microphone runs only to keep the app alive
+    /// in the background, and nothing it picks up is recognised or sent anywhere.
+    func start(listening: Bool = true) async {
+        guard canConfigure else { return }
+        isStarting = true
+        defer {
+            startup = nil
+            isStarting = false
+        }
+        problem = ""
+        utterances = []
+        lastReply = ""
+        lastTask = nil
+        log.add("session started")
+        phase = .thinking
+        label = "Starting"
+        heard = ""
+        let startup = Task {
+            let model = DiveModel(key: online ? SecretStore.get(.openai) : nil)
+            if listening { try prepareSpeech() }
+            guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
+            try Task.checkCancellation()
+            await island.start(.init(phase: .thinking, label: "Starting", heard: ""))
+            try Task.checkCancellation()
+            let phone = try await connectRunner()
+            try Task.checkCancellation()
+            self.phone = phone
+            var config = AgentLoopConfig()
+            config.manualCommit = true
+            config.verifyActions = online
+            config.showPointer = { [weak self] pin in await self?.preview(pin) }
+            config.startsWhileSpeaking = online
+            config.correctionWindow = online ? 5 : 0
+            config.maxEarlyModelCalls = 2
+            let loop = AgentLoop(phone: LoggedPhone(phone: phone, log: log), model: model, config: config)
+            self.loop = loop
+            modelName = model.name
+            if listening {
+                try await startListening(loop: loop)
+            } else {
+                try mic.start()
+                log.add("test session: speech is not recognised")
+            }
+            follow(loop)
+        }
+        self.startup = startup
+        do {
+            try await startup.value
+            if startup.isCancelled { throw CancellationError() }
+        } catch {
+            if !startup.isCancelled { problem = describe(error) }
+            await teardown()
+            await island.end()
+            label = "Idle"
+            return
+        }
+
+        isRunning = true
+        monitorInput(listening: listening)
+        lastSpeech = .now
+        if !island.lastError.isEmpty { problem = island.lastError }
+        meter = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isRunning else { return }
+                if Date().timeIntervalSince(self.lastSpeech) > 180, self.phase == .listening {
+                    await self.stop()
+                    self.problem = "Stopped after three minutes without a command."
+                    return
+                }
+                let stats = self.mic.stats
+                self.inputMonitor?.check(buffers: stats.buffers)
+                if self.inputMonitor?.paused == false, self.level != stats.level {
+                    self.level = stats.level
+                }
+            }
+        }
+    }
+
+    func stop() async {
+        if let startup {
+            startup.cancel()
+            return
+        }
+        guard isRunning else { return }
+        isStopping = true
+        defer { isStopping = false }
+        isRunning = false
+        await teardown()
+        level = 0
+        label = "Idle"
+        await island.end()
+    }
+
+    private func teardown() async {
+        dismissPointer()
+        meter?.invalidate()
+        meter = nil
+        inputMonitor?.stop()
+        inputMonitor = nil
+        work.forEach { $0.cancel() }
+        work = []
+        detachInput()
+        speechName = "off"
+        let previous = loop
+        loop = nil
+        phone = nil
+        await previous?.stop()
+    }
+
+    private func detachInput() {
+        mic.stop()
+        appleSpeech?.stop()
+        appleSpeech = nil
+    }
+
+    private func monitorInput(listening: Bool) {
+        inputMonitor = AudioInputMonitor(engine: { [weak self] in self?.mic.engine }, pause: { [weak self] in
+            guard let self, let loop = self.loop else { return }
+            // Never join the start of a command from the old route to speech after the gap.
+            self.detachInput()
+            self.level = 0
+            self.show(.thinking, "Mic paused", heard: "Waiting for microphone input.")
+            Task {
+                await loop.stop()
+            }
+        }, resume: { [weak self] in
+            guard let self, self.isRunning, let loop = self.loop else { throw CancellationError() }
+            if listening {
+                try self.prepareSpeech()
+                try await self.startListening(loop: loop)
+            } else {
+                try self.mic.start()
+            }
+            self.show(.listening, "Listening", heard: "")
+        }, fail: { [weak self] message in
+            guard let self, let loop = self.loop else { return }
+            self.problem = message
+            Task { [weak self] in
+                guard self?.loop === loop else { return }
+                await self?.stop()
+            }
+        })
+    }
+
+    // MARK: - Parts
+
+    func checkTouch() async {
+        guard canConfigure else { return }
+        checking = true
+        defer { checking = false }
+        problem = ""
+        touchStatus = "Hold the Dive Touch notification and choose Allow if asked."
+        do {
+            let client = try await connectRunner()
+            let info = try await client.call("device_info")
+            let w = Int(info["point_width"]?.doubleValue ?? 0)
+            let h = Int(info["point_height"]?.doubleValue ?? 0)
+            touchStatus = w > 0 && h > 0 ? "Connected · \(w) × \(h) pt" : "Connected"
+        } catch {
+            touchStatus = ""
+            problem = describe(error)
+        }
+    }
+
+    func endAutomation() async {
+        guard canConfigure, let stored = SecretStore.get(.runner),
+              let credentials = try? JSONDecoder().decode(RunnerCredentials.self, from: Data(stored.utf8)) else { return }
+        checking = true
+        defer { checking = false }
+        do {
+            _ = try await RunnerClient(credentials: credentials).call("config", ["stop_server": true], timeout: 5)
+            touchStatus = "Automation stopped. Reopen Dive Touch to reconnect."
+            problem = ""
+        } catch { problem = describe(error) }
+    }
+
+    /// Uses the stored pairing with the on-phone runner, or asks the user to approve a new one.
+    private func connectRunner() async throws -> RunnerClient {
+        if let stored = SecretStore.get(.runner),
+           let credentials = try? JSONDecoder().decode(RunnerCredentials.self, from: Data(stored.utf8)) {
+            let client = RunnerClient(credentials: credentials)
+            do {
+                _ = try await client.call("device_info")
+                return client
+            } catch RunnerError.unauthorized {
+                // The runner no longer knows this key; pair again below.
+                SecretStore.remove(.runner)
+                paired = false
+            }
+        }
+        show(.confirming, "Pairing", heard: "Allow the pairing request notification from the runner.")
+        let client = RunnerClient(credentials: nil)
+        let credentials = try await client.pair(clientName: "Dive")
+        paired = SecretStore.set(String(decoding: try JSONEncoder().encode(credentials), as: UTF8.self), for: .runner)
+        show(.thinking, "Starting", heard: "")
+        return client
+    }
+
+    private func prepareSpeech() throws {
+        speechName = "apple"
+    }
+
+    private func startListening(loop: AgentLoop) async throws {
+        do {
+            try await SpeechPipeline.requestPermissions()
+            try Task.checkCancellation()
+            let appleSpeech = SpeechPipeline()
+            self.appleSpeech = appleSpeech
+            appleSpeech.onPartial = { [weak self, weak appleSpeech] text in
+                Task { @MainActor in
+                    guard let appleSpeech, self?.appleSpeech === appleSpeech else { return }
+                    await self?.receive(.partial(text), from: loop)
+                }
+            }
+            appleSpeech.onUtterance = { [weak self, weak appleSpeech] text in
+                Task { @MainActor in
+                    guard let appleSpeech, self?.appleSpeech === appleSpeech else { return }
+                    await self?.receive(.utterance(text), from: loop)
+                }
+            }
+            try mic.start(.native(appleSpeech.append))
+            try appleSpeech.start()
+            return
+        }
+    }
+
+    private func follow(_ loop: AgentLoop) {
+        work.append(Task { [weak self] in
+            for await status in loop.statuses {
+                guard !Task.isCancelled else { break }
+                self?.apply(status)
+            }
+        })
+        work.append(Task { [weak self] in
+            for await metrics in loop.metrics {
+                guard !Task.isCancelled else { break }
+                self?.lastTask = metrics
+                let early = metrics.startedEarlyBy > 0
+                    ? String(format: ", started %.2f s before the sentence ended (%d early calls)", metrics.startedEarlyBy, metrics.earlyModelCalls)
+                    : ""
+                self?.log.add("task \(metrics.outcome): \(metrics.actions) actions, \(metrics.modelCalls) model calls, \(String(format: "%.2f", metrics.totalTime)) s after the sentence\(early)")
+            }
+        })
+    }
+
+    // MARK: - Events
+
+    private func receive(_ event: SpeechEvent, from loop: AgentLoop) async {
+        guard self.loop === loop else { return }
+        lastSpeech = .now
+        switch event {
+        case .partial(let text):
+            if ["stop", "stop listening", "end session", "stop dive"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
+                await loop.stop()
+                return
+            }
+            if phase == .listening { show(.listening, "Listening", heard: text) }
+            await loop.handle(partial: text)
+        case .utterance(let text):
+            if ["stop listening", "end session", "stop dive"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
+                await stop()
+                return
+            }
+            utterances.append(text)
+            log.add("heard: \(text)")
+            await loop.handle(utterance: text)
+        case .failed(let reason):
+            log.add("speech failed: \(reason)")
+            problem = reason
+            await stop()
+        }
+    }
+
+    /// Submit a typed instruction in the active voice session.
+    func submit(_ text: String) async {
+        guard isRunning, let loop else { return }
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty else { return }
+        await receive(.utterance(line), from: loop)
+    }
+
+    /// Sends text through the loop as if it had been spoken. For tests.
+    func inject(utterance text: String) async {
+        guard let loop, !text.isEmpty else { return }
+        utterances.append(text)
+        log.add("injected: \(text)")
+        await loop.handle(utterance: text)
+    }
+
+    /// Sends an unfinished transcript through the loop as if the user were still speaking. For tests.
+    func inject(partial text: String) async {
+        guard let loop, !text.isEmpty else { return }
+        if phase == .listening { show(.listening, "Listening", heard: text) }
+        await loop.handle(partial: text)
+    }
+
+    /// What the session sees on the phone right now: the numbered element list the model would
+    /// get, and how long the read took. For tests.
+    func look() async -> [String: Any] {
+        guard let phone else { return ["error": "no session is running"] }
+        let began = Date()
+        do {
+            let seen = try await phone.observe(includeImage: true)
+            return [
+                "took_ms": Int(Date().timeIntervalSince(began) * 1000),
+                "app": seen.appBundleID,
+                "size": [seen.width, seen.height],
+                "image_bytes": seen.jpeg?.count ?? 0,
+                "elements": seen.elements.map { "\($0.index) \($0.kind) \"\($0.label)\" at \(Int($0.x + $0.width / 2)),\(Int($0.y + $0.height / 2))" },
+            ]
+        } catch {
+            return ["error": String(describing: error)]
+        }
+    }
+
+    func cancelConfirmation() async {
+        await loop?.cancelPendingConfirmation()
+    }
+
+    private func apply(_ status: AgentStatus) {
+        guard inputMonitor?.paused != true else { return }
+        if status.phase == .error || status.phase == .done { lastReply = status.detail }
+        let phase = Phase(rawValue: status.phase.rawValue) ?? .listening
+        let detail = status.detail.isEmpty ? (utterances.last ?? "") : status.detail
+        show(phase, status.label, heard: detail, countdown: status.countdown.map { Int($0.rounded(.up)) })
+    }
+
+    private func show(_ phase: Phase, _ label: String, heard: String, countdown: Int? = nil) {
+        self.phase = phase
+        self.label = label
+        self.heard = heard
+        let pin = pointer?.targets.last
+        let guidance = pointer?.guidance == true && (phase == .listening || phase == .done)
+        island.set(.init(phase: phase, label: guidance ? "Pointing" : label,
+                         heard: guidance ? (pointer?.caption ?? heard) : heard, countdown: countdown,
+                         pointerX: pin?.x, pointerY: pin?.y))
+    }
+
+    private func describe(_ error: Error) -> String {
+        if let runner = error as? RunnerError, case .unreachable = runner {
+            return "Open Dive Touch first. Allow notifications, then return here and try again."
+        }
+        return (error as? LocalizedError)?.errorDescription ?? "\(error)"
+    }
+
+    // MARK: - Status
+
+    var recentTaps: [String] { log.recentTaps }
+
+    func clearTaps() { log.clearTaps() }
+
+}

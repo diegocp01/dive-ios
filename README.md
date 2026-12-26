@@ -1,0 +1,58 @@
+# Dive
+
+Control your iPhone across apps with voice or text. Ask Dive to take action or show you where to tap. Built for iOS 27 and later.
+
+This independent developer build combines on-device Apple Speech, optional GPT-6.1 Terra screen reasoning and a local XCTest helper. It is based on [Stardive](https://github.com/DanielOu1208/stardive/tree/9b6167355567ea8e61b223c3ab4e98c788dea256) by Daniel Ou and includes a modified subset of [iCTRL](https://github.com/OpenMinis/iCTRL/tree/bd053710b614963fe9dfd50862b596ec791bc7f6) by OpenMinis. It is unaffiliated with Apple and OpenAI.
+
+<img src="preview.png" alt="Pairing Dive with the Dive Touch helper" width="260">
+
+## Why two apps?
+
+**Dive** listens, interprets your command and displays progress. **Dive Touch** performs gestures across apps through developer automation. Only open the helper when you intend to enable automation. It listens on the phone's loopback interface and requires a pairing approval. The Mac is used for development, installation and recovery.
+
+## Build and install
+
+Use a Mac with Xcode 27, [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.49.1 on PATH and a personal iPhone with iOS 27 or later, Developer Mode enabled and Xcode pairing complete. Open Xcode and add your Apple account. Use your own team and a unique reverse-domain prefix. The source retains Stardive project and scheme names.
+
+```sh
+cp Config/Local.xcconfig.example Config/Local.xcconfig
+# Edit Config/Local.xcconfig before continuing.
+tools/build-dive.sh
+xcrun devicectl list devices
+tools/install-dive.sh YOUR_IPHONE_UDID
+```
+
+Open Dive → Settings → OpenAI to save a dedicated API key in the phone Keychain. Alternatively, set OPENAI_API_KEY in a private, gitignored .env.local file and run `tools/install-dive.sh YOUR_IPHONE_UDID .env.local --key-only` after opening Dive. This restarts the app and verifies the first key import. It never overwrites an existing key. Enable Use OpenAI separately. Personal team builds can require re-signing after seven days. If you see a signing error, check your profiles and app limits before making changes.
+
+## First use
+
+1. Open **Dive Touch** and allow notifications. Approve iOS automation only when you intend to run the helper. The **Automation Running** banner belongs to this helper. If you want to stop immediately, follow the button instructions shown by iOS.
+2. Open **Dive** and tap **Connect**. Press and hold the Dive Touch authorization notification and choose **Allow** for Dive. Decline unexpected requests. Check link reads device geometry without sending a screen to OpenAI.
+3. Tap **Talk**. Allow microphone and speech recognition. Speak in US English. Try “Open Calculator”, pause for it to open, then “Tap seven” and “Go home”. Try “Scroll down” in a list. The phone needs on-device US English speech recognition.
+4. For multi-step requests, enable **Settings → Use OpenAI** after the dedicated key is installed. Try “Open Clock and point to the Stopwatch tab without tapping it.” Stay present and keep the phone unlocked in portrait. Hold the same display open during each gesture.
+5. Say “Stop” to interrupt a task. Say **“Stop listening”** or use the Live Activity to turn off voice input. Tap **End Automation** in Dive to shut down the separate touch helper. Reopen Dive Touch to use it again. A phone restart may require relaunch from the Mac.
+
+## Watching and steering
+
+Speak or type in Dive during a session. Interrupt a task with “Stop” or give a correction as it works. Try “Open Clock and switch to Timers” or “Type spring gardens in the search field and leave it there.” Check the result before continuing.
+
+On iPhones with a Dynamic Island, a mint dot shows the last target on a small phone outline when iOS displays the Live Activity. Reopen Dive for a marked snapshot of the target or tap sequence. The app keeps the most recent preview in memory for up to 20 seconds for taps or 45 seconds for guidance. Dismiss it with × or stop listening. The preview shows the screen at decision time. There is no floating cursor over other apps.
+
+With OpenAI enabled, Dive sends the current task, prior steps, screenshot and numbered controls to GPT-6.1 Terra. It begins planning on partial speech, streams actions, then asks the model to check a fresh screen after a batch. Screens and model responses can be stale or mistaken. The local mode has a small set of basic commands. This independent implementation was inspired by [OpenAI Skydive](https://openai.com/index/meet-skydive/). It uses screen snapshots and on-device transcription in place of continuous video and audio streaming.
+
+**Privacy.** Apple Speech transcribes on device. The cloud switch defaults off. When enabled, billable requests may send partial words, transcripts, recent actions, visible controls and screenshots including notifications directly to OpenAI. The app requests store=false. No OpenRouter or ChatGPT session is needed. App lookup may use Apple's store if the local catalog lacks a match. Avoid sensitive screens. The app asks you to complete recognized risky actions yourself. Labels and model output can be wrong. A misdirected gesture or an unrecognized destructive action remains possible.
+
+## Scope and verification
+
+In the initial build on iPhone Duo with iOS 27.4 we verified signing, on-device pairing, a successful OpenAI connection, opening Calculator and pressing 7 by voice with OpenAI enabled, and returning Home. The current version uses Terra and asks it to check the screen after actions. The app targets iPhones running iOS 27 and later. Only iPhone Duo has been tested on hardware. Other layouts and folding mid-gesture remain experimental. The helper uses developer services and private interfaces that may change with iOS. This is a personal development project, not an App Store distribution.
+
+Run `tools/check-dive.sh` for offline Swift package tests and the Stardive scheme on an iPhone simulator for app tests. The opt-in Dive OpenAI test uses bundled sample images and incurs API costs. Never check credentials or signing files into source control.
+
+## Credits and changes
+
+* [Stardive by Daniel Ou](https://github.com/DanielOu1208/stardive) provided the Swift app, speech pipeline, agent loop, Live Activity, action protocol and tests. The original project includes contributions to iCTRL.
+* [OpenMinis iCTRL](https://github.com/OpenMinis/iCTRL) provided the touch runner. Dive retains the runner source and icons needed for this build. See [vendoring notes](vendor/VENDORED.md) and [third-party notices](vendor/iCTRL/NOTICE.md).
+* Dive adds direct OpenAI access, local command matching, a new interface, a Keychain handoff, manual completion for detected sensitive actions, loopback-only control and screen-size guards for folding.
+* [Mobile Dive](https://github.com/PallavAg/mobile-dive), [Skydive iOS](https://github.com/JuanQuenga/skydive-ios), [Pocketdive](https://github.com/Samraaj/Pocketdive) and [a13n Go](https://github.com/saurlax/a13n-go) were reviewed for comparison. No code from those four repositories was incorporated.
+
+Distributed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) and [iCTRL's license](vendor/iCTRL/LICENSE).

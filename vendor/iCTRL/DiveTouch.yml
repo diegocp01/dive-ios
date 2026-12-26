@@ -1,0 +1,30 @@
+name: DiveTouch
+options:
+  deploymentTarget:
+    iOS: "27.0"
+configFiles:
+  Debug: ../../Config/Stardive.xcconfig
+  Release: ../../Config/Stardive.xcconfig
+targets:
+  iCTRLUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [iCTRLUITests, iCTRLKit]
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(STARDIVE_BUNDLE_PREFIX).stardive.touch
+        SWIFT_OBJC_BRIDGING_HEADER: iCTRLUITests/XCTestPrivate-Bridging-Header.h
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_HOST: ""
+schemes:
+  DiveTouch:
+    build:
+      targets:
+        iCTRLUITests: [test]
+    test:
+      targets: [iCTRLUITests]
+      preferredScreenCaptureFormat: screenshots
+      captureScreenshotsAutomatically: false

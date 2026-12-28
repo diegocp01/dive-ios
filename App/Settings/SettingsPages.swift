@@ -89,7 +89,8 @@ struct AdvancedSettings: View {
     var body: some View {
         InformationPage(title: "Advanced") {
             Section {
-                Text(session.liveTiming.isEmpty ? "No actions measured yet" : session.liveTiming).monospacedDigit()
+                if !session.liveOutcome.isEmpty { Text(session.liveOutcome) }
+                Text(session.liveTiming.isEmpty ? "No action time available" : session.liveTiming).monospacedDigit()
                     .foregroundStyle(session.liveTiming.isEmpty ? .secondary : .primary)
             } header: { Text("Live response") } footer: {
                 Text("Time from the last words Dive received to the first action it sent, for the most recent request.")

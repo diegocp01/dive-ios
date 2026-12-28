@@ -298,7 +298,14 @@ private struct OfflinePlanner: ActionModel {
     }
 }
 
-private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping {
+private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping, LiveLaunching {
+    var launches = 0
+    var reads = 0
+    func liveAppID(named name: String) async throws -> String? { name == "x" ? "test.feed" : nil }
+    func launchInForeground(_ id: String) async throws -> Bool {
+        launches += 1
+        return id == "test.feed"
+    }
     var screen: Observation
     var failure = RunnerError.invalidResponse("dimensions disagree")
     func useMismatch() { failure = .displayMismatch }
@@ -310,6 +317,7 @@ private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping {
     func change(_ value: Observation) { screen = value }
     func liveLockState() async throws -> Bool? { false }
     func observe(includeImage: Bool) async throws -> Observation {
+        reads += 1
         if includeImage { throw failure }
         screen.capturedAt = Date()
         return screen
@@ -570,11 +578,125 @@ extension LiveTests {
         }
     }
 
+    private var feed: Observation {
+        let tab = ScreenElement(index: 1, kind: "Button", label: "Notifications, 3 unread",
+                                identifier: "tab.alerts", x: 16, y: 238, width: 48, height: 48)
+        return Observation(jpeg: nil, width: 951, height: 669, elements: [tab], appBundleID: "test.feed")
+    }
+
+    func testUnfoldedLaunchAndBellUsesOneNamedTapWithoutPlannerOrImage() async throws {
+        let words = "Go to X and then hit on the notifications bell."
+        let phone = NamedPhone(feed)
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: words)
+        await lease.prepare()
+        let first = try XCTUnwrap(LiveLaunch.firstStep(in: words))
+        let verified = try await lease.tryLaunch("Open " + first)
+        XCTAssertEqual(verified, true)
+        let model = LiveControlModel(planner: OfflinePlanner())
+        model.recordLaunch(name: first, bundleID: lease.observedApp)
+        var config = AgentLoopConfig(maxActions: 3, maxModelCalls: 3, startsWhileSpeaking: false, maxTapsTogether: 1)
+        config.manualCommit = true
+        config.verifyActions = true
+        config.compareScreens = true
+        let loop = AgentLoop(phone: lease, model: model, config: config)
+        await loop.handle(utterance: words)
+        for await status in loop.statuses where status.phase == .done || status.phase == .error {
+            XCTAssertEqual(status.phase, .done, status.detail)
+            XCTAssertFalse(status.detail.contains("planner"))
+            break
+        }
+        await loop.stop()
+        let launches = await phone.launches, taps = await phone.taps, raw = await phone.pointActions
+        XCTAssertEqual(launches, 1)
+        XCTAssertEqual(taps, feed.elements)
+        XCTAssertEqual(raw, 0)
+        XCTAssertEqual(lease.sentActions, 2)
+    }
+
+    func testNavigationWordsRequireOneExactAccessibleName() {
+        func select(_ command: String, _ screen: Observation) -> Action? {
+            LiveControlModel.selection(for: .init(instruction: command, observation: screen))
+        }
+        var tab = feed
+        tab.elements[0].kind = "Tab"
+        tab.elements[0].label = "Library"
+        XCTAssertEqual(select("Click on the Library tab", tab), .tap(element: 1))
+        XCTAssertEqual(select("Tap Notifications", feed), .tap(element: 1))
+        for words in ["Hit the bell", "Press Library twice", "Tap Library then open Settings",
+                      "Hit on the Library tab if available", "Click on Lib"] {
+            XCTAssertNil(select(words, tab))
+        }
+        tab.elements.append(.init(index: 2, kind: "Button", label: "Library", x: 99, y: 200, width: 40, height: 40))
+        guard case .done = select("Tap the Library icon", tab) else { return XCTFail("Ambiguous target") }
+    }
+
+    func testDynamicFeedCanRenumberButNotMoveOrReplaceTab() async throws {
+        for change in ["index", "position", "id", "app", "secure"] {
+            let phone = NamedPhone(feed)
+            let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Tap the notifications bell")
+            let old = try await lease.observe(includeImage: true)
+            var fresh = old
+            fresh.elements[0].index = 2
+            fresh.elements.insert(.init(index: 1, kind: "StaticText", label: "New item", x: 120, y: 10, width: 90, height: 60), at: 0)
+            switch change {
+            case "position": fresh.elements[1].x += 8
+            case "id": fresh.elements[1].identifier = "different"
+            case "app": fresh.appBundleID = "other"
+            case "secure": fresh.elements[0].kind = "SecureTextField"
+            default: break
+            }
+            await phone.change(fresh)
+            do {
+                try await lease.perform(.tap(element: 1), decidedFrom: old)
+                XCTAssertEqual(change, "index")
+            } catch is LivePhone.ChangedScreen { XCTAssertNotEqual(change, "index") }
+            let taps = await phone.taps
+            XCTAssertEqual(taps.count, change == "index" ? 1 : 0)
+        }
+    }
+
+    func testLoadingViewGetsFreshControlsAndLaunchIsNotReplayed() async throws {
+        var loading = feed
+        loading.elements = []
+        let phone = NamedPhone(loading)
+        let words = "Open X, then tap Notifications"
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: words)
+        let opened = try await lease.tryLaunch("Open X")
+        XCTAssertEqual(opened, true)
+        await phone.change(feed)
+        let view = try await lease.observe(includeImage: true)
+        XCTAssertEqual(view.elements, feed.elements)
+        let reads = await phone.reads
+        XCTAssertEqual(reads, 2)
+        let launches = await phone.launches
+        XCTAssertEqual(launches, 1)
+    }
+
+    func testLaunchCheckWillNotCacheControlsFromWrongApp() async throws {
+        var other = feed
+        other.appBundleID = "different"
+        let phone = NamedPhone(other)
+        let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Open X and tap Notifications")
+        let opened = try await lease.tryLaunch("Open X")
+        XCTAssertEqual(opened, false)
+        let taps = await phone.taps
+        XCTAssertTrue(taps.isEmpty)
+    }
+
+    func testPartialLaunchStatusOmitsScreenContents() {
+        let failed = AgentStatus(phase: .error, label: "Phone Error", detail: "Screen changed. Sensitive text")
+        XCTAssertEqual(LiveLaunch.outcome(failed, openedApp: true, sent: 1),
+                       "App opened · No further action confirmed · Screen changed")
+        let issue = AgentStatus(phase: .error, label: "Model Error", detail: "Sensitive text")
+        XCTAssertEqual(LiveLaunch.outcome(issue, openedApp: true, sent: 1),
+                       "App opened · No further action confirmed · Planning failed")
+    }
+
     func testCompoundRequestKeepsOriginalGoalAndVerifiedLaunch() async throws {
         struct CheckPlan: ActionModel {
             let name = "check"
             func actions(for request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
-                XCTAssertEqual(request.instruction, "Open Example, then tap Next")
+                XCTAssertEqual(request.instruction, "Open Example, then tap Next and read the result")
                 XCTAssertEqual(request.history.first?.action, .open(app: "example"))
                 XCTAssertEqual(request.history.first?.outcome, "verified in foreground")
                 return OfflinePlanner().actions(for: request)
@@ -582,7 +704,7 @@ extension LiveTests {
         }
         let model = LiveControlModel(planner: CheckPlan())
         model.recordLaunch(name: "example", bundleID: keypad.appBundleID)
-        var request = ModelRequest(instruction: "Open Example, then tap Next", observation: keypad)
+        var request = ModelRequest(instruction: "Open Example, then tap Next and read the result", observation: keypad)
         for try await item in model.actions(for: request) {
             XCTAssertEqual(item, .action(.done(summary: "planner")))
         }

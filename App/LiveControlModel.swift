@@ -18,23 +18,30 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
 
     func actions(for request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
         guard !request.sentenceUnfinished else { return planner.actions(for: request) }
-        if let launch = lock.withLock({ launch }) {
-            guard !request.history.isEmpty || (!launch.bundleID.isEmpty && launch.bundleID == request.observation.appBundleID) else {
-                return Self.emit(.done(summary: "The foreground app changed. Stopped before continuing."))
-            }
-            var next = request
-            next.history.insert(.init(action: .open(app: launch.name), outcome: "verified in foreground"), at: 0)
-            return planner.actions(for: next)
-        }
         if lock.withLock({ proposedTap }) {
             // A second look must never repeat a one-tap request, even if
             // the target is still present and the display hasn't changed.
             let sent = request.history.contains {
-                $0.action.isTap && ($0.outcome == "ok" || $0.outcome.hasPrefix("touch sent") || $0.outcome.hasPrefix("no visible change"))
+                $0.action.isTap && ($0.outcome == "ok" || $0.outcome.hasPrefix("touch sent") || $0.outcome.hasPrefix("no visible change") ||
+                                    $0.outcome.hasPrefix("screen changed;"))
             }
             let unchanged = request.history.contains { $0.outcome.contains("no visible change") }
             let result = sent ? (unchanged ? "Tap sent. No visible change." : "Tap sent once.") : "Tap not confirmed."
             return Self.emit(.done(summary: result))
+        }
+        if let launch = lock.withLock({ launch }) {
+            guard !request.history.isEmpty || (!launch.bundleID.isEmpty && launch.bundleID == request.observation.appBundleID) else {
+                return Self.emit(.done(summary: "The foreground app changed. Stopped before continuing."))
+            }
+            if request.history.isEmpty, request.observation.jpeg == nil,
+               let steps = LiveLaunch.steps(in: request.instruction), steps.app == launch.name,
+               let action = Self.selection(for: .init(instruction: steps.remainder, observation: request.observation)) {
+                if action.isTap { lock.withLock { proposedTap = true } }
+                return Self.emit(action)
+            }
+            var next = request
+            next.history.insert(.init(action: .open(app: launch.name), outcome: "verified in foreground"), at: 0)
+            return planner.actions(for: next)
         }
         guard request.history.isEmpty, let step = Self.selection(for: request) else {
             return planner.actions(for: request)
@@ -55,8 +62,9 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
         let text = instruction.lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,?!")))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let command = #/^(?:now,? )?(?:(?:can|could|would) you )?(?:please )?(tap on|tap|press|hit|put in|put|enter) (.+?)(?:,? please)?$/#
+        let command = #/^(?:now,? )?(?:(?:can|could|would) you )?(?:please )?(tap on|tap|press on|press|hit on|hit|click on|click|put in|put|enter) (.+?)(?:,? please)?$/#
         guard let match = text.wholeMatch(of: command) else { return nil }
+        guard !match.2.contains(#/\b(then|and|unless|instead|except|twice|again|if|before|after|or)\b/#) else { return nil }
         return (String(match.2), ["put", "put in", "enter"].contains(String(match.1)))
     }
 
@@ -88,11 +96,25 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
             return .done(summary: "Please complete secure input by hand.")
         }
         let controls = screen.elements.filter(\.supportsNamedTap)
-        let matches = controls.filter { element in
+        var matches = controls.filter { element in
             let label = element.label.lowercased()
             guard let digit, digits.indices.contains(digit) else { return label == target }
             let value = label.isEmpty ? element.identifier.lowercased() : label
             return value == String(digit) || value == digits[digit]
+        }
+        if matches.isEmpty, !entry, digit == nil {
+            // Spoken descriptions often include visual words absent from the
+            // accessibility name. Only normalize a single named navigation
+            // control, never text content, a generic bell or a partial label.
+            let name = target.replacing(#/^the /#, with: "")
+                .replacing(#/ (?:bell(?: icon)?|button|tab|icon)$/#, with: "")
+            guard !name.isEmpty else { return nil }
+            matches = controls.filter { control in
+                guard ["Button", "Tab", "ToolbarButton", "MenuButton", "MenuItem"].contains(control.kind) else { return false }
+                let label = control.label.lowercased().replacing(
+                    #/(?:, | \()\d+\+?(?: (?:new|unread)(?: notifications?| messages?| items?)?)?\)?$/#, with: "")
+                return label == name
+            }
         }
         if entry {
             let keys = controls.filter {

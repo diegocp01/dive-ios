@@ -11,6 +11,10 @@ and its own third-party acknowledgements are in vendor/iCTRL/NOTICE.md.
 
 Dive, 2026. Local modifications to Stardive and its vendored iCTRL include the UI, voice session, direct OpenAI integration, local commands, manual completion of sensitive actions, loopback-only pairing and display checks. See README.md.
 
+Dive adapts active display selection and touch rotation from OpenMinis iCTRL,
+https://github.com/OpenMinis/iCTRL/commit/3776b77c00c2783832084baf6e3a8eff9f311817
+under Apache License 2.0. See vendor/VENDORED.md for the affected files.
+
 Design acknowledgements
 PallavAg and the Mobile Dive contributors, https://github.com/PallavAg/mobile-dive
 Apache License 2.0, revision 24a3bb13ecf214778430eee8c4b5f447b47b5d44.

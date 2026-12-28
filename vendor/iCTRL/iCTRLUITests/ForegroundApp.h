@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Returns nil if it cannot be determined.
 @interface ForegroundApp : NSObject
 
++ (NSArray<NSDictionary *> *)displayInventory;
+
 // Dive navigation. Ask XCTest for the native hit point in a fresh snapshot.
 + (nullable NSArray<NSDictionary *> *)navigationNodesForBundleID:(NSString *)bundleID NS_SWIFT_NAME(navigationNodes(_:));
 + (nullable NSDictionary *)navigationHit:(id)snapshot application:(id)app scrolling:(BOOL)scrolling

@@ -23,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface XCSynthesizedEventRecord : NSObject
 - (instancetype)initWithName:(NSString *)name;
+- (instancetype)initWithName:(NSString *)name interfaceOrientation:(NSInteger)orientation;
 // Dive addition. Use the foreground app's native XCTest display and orientation.
 - (instancetype)initWithName:(NSString *)name displayID:(NSUInteger)displayID
        interfaceOrientation:(NSInteger)orientation;

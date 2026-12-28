@@ -112,6 +112,16 @@ When updating iCTRL, check that a second failure still stops packaging and that 
 signing errors fail on the first attempt. Run `Scripts/test-xcodebuild-retry.sh` from
 `vendor/iCTRL` to check these cases without a signing team.
 
+## Full-screen touch routing
+
+Dive selectively backports [OpenMinis iCTRL’s iPhone Duo fix](https://github.com/OpenMinis/iCTRL/commit/3776b77c00c2783832084baf6e3a8eff9f311817) under Apache-2.0. The base revision above remains in place.
+
+* `Shared/NavigationTarget.swift` adapts the coordinate transforms in upstream `TouchSpace.swift`.
+* `ForegroundApp.h` and `ForegroundApp.m` enumerate displays. `FastActionHandler.swift` and `XCTestPrivate-Bridging-Header.h` target the active panel and account for its orientation when synthesizing events.
+* `ActionHandler.swift` uses the active panel’s dimensions and checks foreground process identity on devices with multiple displays. The backport targets full-screen apps. It does not include upstream split-window management.
+
+Dive also adds a local-only catalog lookup in `RPCMethod.swift` and `ActionHandler.swift` and checks the foreground app and dimensions for Live page requests. Pairing and the loopback transport remain local to Dive.
+
 ## Building the runner
 
 Build it under a bundle prefix of your own (the first run takes your signing team from the

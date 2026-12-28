@@ -686,6 +686,44 @@ extension LiveTests {
         }
     }
 
+    func testLaunchWithSpeechFramingNeverNeedsAFeedRead() async throws {
+        for words in ["Open X", "Open X.", "Hey, can you please open X?", "Okay. Open, X.",
+                      "Open up X for me", "Launch “X”", "Dive, open X now"] {
+            let phone = NamedPhone(feed)
+            let lease = LivePhone(phone, frames: LiveFrames(), instruction: words)
+            await lease.prepare()
+            let result = try await lease.tryLaunch(words)
+            let reads = await phone.reads, launches = await phone.launches
+            XCTAssertEqual(result, true, words)
+            XCTAssertEqual(reads, 0, words)
+            XCTAssertEqual(launches, 1, words)
+            XCTAssertEqual(lease.observedApp, "test.feed")
+        }
+        XCTAssertEqual(LiveLaunch.name(in: "Open App Store"), "app store")
+        XCTAssertEqual(LiveLaunch.name(in: "Open B"), "b")
+        for line in ["Do not open X", "How do I open X?", "If you open X, then stop", "Okay, don't open X"] {
+            XCTAssertNil(LiveLaunch.name(in: line))
+            XCTAssertNil(LiveLaunch.firstStep(in: line))
+        }
+    }
+
+    func testActivePanelRotation() {
+        let size = CGSize(width: 951, height: 669), p = CGPoint(x: 118, y: 42)
+        XCTAssertEqual(TouchSpace.mainDisplay([(1, false), (2, true)]), 2)
+        XCTAssertEqual(TouchSpace.mainDisplay([(1, true), (2, false)]), 1)
+        XCTAssertNil(TouchSpace.mainDisplay([(1, true), (2, true)]))
+        XCTAssertNil(TouchSpace.mainDisplay([(1, false), (2, false)]))
+        let expected = [p, CGPoint(x: 833, y: 627), CGPoint(x: 627, y: 118), CGPoint(x: 42, y: 833)]
+        for (offset, point) in expected.enumerated() {
+            let turn = TouchSpace.turn(forInterfaceOrientation: offset + 1)
+            XCTAssertEqual(TouchSpace.toNative(p, rotation: turn, screen: size), point)
+        }
+        let start = TouchSpace.toNative(CGPoint(x: 470, y: 500), rotation: .cw, screen: size)
+        let end = TouchSpace.toNative(CGPoint(x: 470, y: 160), rotation: .cw, screen: size)
+        XCTAssertEqual(end.x - start.x, 340)
+        XCTAssertEqual(end.y, start.y)
+    }
+
     func testNativePagingAfterDisplayMismatch() async throws {
         for local in [false, true] {
             for direction in [SwipeDirection.up, .down] {

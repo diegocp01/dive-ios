@@ -500,6 +500,36 @@ extension FakeRunnerTests {
 }
 
 extension FakeRunnerTests {
+    func testVisualAndRecheckUseOnlyConfirmedActiveWindow() async throws {
+        let source = """
+        Application, {{0, 0}, {669, 951}}
+          Window, {{0, 0}, {951, 669}}
+            Button, label: 'Library', {{879, 485}, {48, 58}}
+        """
+        for width in [951, 466] {
+            let runner = try await FakeRunner { call in
+                switch call.method {
+                case "page_source": .result(["source": .string(source), "bundle_id": "test.app",
+                                             "panel_width": .number(Double(width)), "panel_height": 669])
+                case "screenshot": .result(["data": "AQID", "point_width": 951, "point_height": 669])
+                default: .rpcError(code: -32601, message: "Unexpected")
+                }
+            }
+            defer { runner.stop() }
+            let client = runner.client()
+            if width == 951 {
+                for image in [true, false] {
+                    let look = try await client.observeLiveControls(includeImage: image)
+                    XCTAssertEqual(look.width, 951)
+                    XCTAssertEqual(look.height, 669)
+                    XCTAssertEqual(look.elements.first?.label, "Library")
+                }
+            } else {
+                await assertThrows(.displayMismatch) { _ = try await client.observeLiveControls(includeImage: true) }
+            }
+        }
+    }
+
     func testNavigationWindowUsesOneClippedTreeWithoutImages() async throws {
         for rotated in [true, false] {
             let outer = rotated ? "400, 800" : "800, 400"

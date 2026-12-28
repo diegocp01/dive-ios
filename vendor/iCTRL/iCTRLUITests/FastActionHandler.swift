@@ -1,7 +1,48 @@
+// Modified for Dive from OpenMinis/iCTRL 3776b77. See vendor/VENDORED.md.
 // Modified by the Stardive project (2026) from OpenMinis/iCTRL: adds the `tap_points` method.
 // Every change to this file is described in vendor/VENDORED.md.
 
 import XCTest
+
+/// One immutable display choice per gesture, including every point in a drag.
+/// On a foldable the app window can keep reporting the cover's display ID.
+struct DivePanel: Equatable {
+    let display: UInt?
+    let orientation: Int
+
+    static func current(_ springboard: XCUIApplication) -> DivePanel? {
+        guard Thread.isMainThread else { return nil }
+        let inventory = ForegroundApp.displayInventory()
+        let main = TouchSpace.mainDisplay(inventory.map {
+            (($0["display_id"] as? NSNumber)?.uintValue, ($0["main"] as? NSNumber)?.boolValue == true)
+        })
+        var orientation = 0
+        _ = ObjCException.catching {
+            orientation = (springboard.value(forKey: "interfaceOrientation") as? NSNumber)?.intValue ?? 0
+        }
+        if inventory.count > 1 {
+            guard let main, (1...4).contains(orientation) else { return nil }
+            return DivePanel(display: main, orientation: orientation)
+        }
+        return DivePanel(display: nil, orientation: orientation)
+    }
+
+    func point(_ upright: CGPoint, size: CGSize) -> CGPoint {
+        guard display != nil else { return upright }
+        return TouchSpace.toNative(upright, rotation: TouchSpace.turn(forInterfaceOrientation: orientation), screen: size)
+    }
+
+    func record(_ name: String) -> XCSynthesizedEventRecord? {
+        if let display {
+            guard XCSynthesizedEventRecord.instancesRespond(to: NSSelectorFromString("initWithName:displayID:interfaceOrientation:")) else { return nil }
+            return XCSynthesizedEventRecord(name: name, displayID: display, interfaceOrientation: orientation)
+        }
+        if orientation > 0, XCSynthesizedEventRecord.instancesRespond(to: NSSelectorFromString("initWithName:interfaceOrientation:")) {
+            return XCSynthesizedEventRecord(name: name, interfaceOrientation: orientation)
+        }
+        return XCSynthesizedEventRecord(name: name)
+    }
+}
 
 class FastActionHandler {
     /// Where the last tap/press landed, for the settle check to watch that
@@ -11,6 +52,16 @@ class FastActionHandler {
     /// re-focus a field taps it again there.
     private(set) var lastTap: (point: CGPoint, at: Date)?
     private let app: XCUIApplication
+    var panel: DivePanel?
+    var screenSize = CGSize.zero
+
+    func routing() -> DivePanel? {
+        guard let current = DivePanel.current(app) else { return nil }
+        if current.display != nil || panel?.display != nil {
+            guard panel == current, screenSize.width > 0, screenSize.height > 0 else { return nil }
+        }
+        return current
+    }
 
     init(app: XCUIApplication) {
         self.app = app
@@ -22,10 +73,10 @@ class FastActionHandler {
     /// to keep pointing at the field.
     func tapSequence(_ points: [CGPoint], gap: TimeInterval = 0.1) -> Bool {
         guard !points.isEmpty else { return true }
-        let record = XCSynthesizedEventRecord(name: "Key Taps")
+        guard let route = routing(), let record = route.record("Key Taps") else { return false }
         for (i, p) in points.enumerated() {
             let t = Double(i) * gap
-            let path = XCPointerEventPath(forTouchAt: p, offset: t)
+            let path = XCPointerEventPath(forTouchAt: route.point(p, size: screenSize), offset: t)
             path.pressDown(atOffset: t)
             path.liftUp(atOffset: t + 0.04)
             record.add(path)
@@ -43,8 +94,8 @@ class FastActionHandler {
     func fastTap(x: Double, y: Double) -> ([String: JSONValue]?, JSONRPCError?) {
         lastTouchPoint = CGPoint(x: x, y: y)
         lastTap = (CGPoint(x: x, y: y), Date())
-        let eventRecord = XCSynthesizedEventRecord(name: "Fast Tap")
-        let point = CGPoint(x: x, y: y)
+        guard let route = routing(), let eventRecord = route.record("Fast Tap") else { return (nil, .serverError("Display changed before touch.")) }
+        let point = route.point(CGPoint(x: x, y: y), size: screenSize)
         let eventPath = XCPointerEventPath(forTouchAt: point, offset: 0.0)
         eventPath.pressDown(atOffset: 0.0)
         eventPath.liftUp(atOffset: 0.05)
@@ -78,8 +129,8 @@ class FastActionHandler {
     /// it as a single tap (the video paused instead of liking).
     func fastDoubleTap(x: Double, y: Double) -> ([String: JSONValue]?, JSONRPCError?) {
         lastTouchPoint = CGPoint(x: x, y: y)
-        let eventRecord = XCSynthesizedEventRecord(name: "Fast Double Tap")
-        let point = CGPoint(x: x, y: y)
+        guard let route = routing(), let eventRecord = route.record("Fast Double Tap") else { return (nil, .serverError("Display changed before touch.")) }
+        let point = route.point(CGPoint(x: x, y: y), size: screenSize)
         let eventPath = XCPointerEventPath(forTouchAt: point, offset: 0.0)
         eventPath.pressDown(atOffset: 0.0)
         eventPath.liftUp(atOffset: 0.05)
@@ -100,10 +151,16 @@ class FastActionHandler {
     /// quiescence wait that XCUICoordinate.press(forDuration:) does.
     func fastLongPress(x: Double, y: Double, duration: Double) -> ([String: JSONValue]?, JSONRPCError?) {
         lastTouchPoint = CGPoint(x: x, y: y)
-        let eventRecord = XCSynthesizedEventRecord(name: "Fast Long Press")
-        let point = CGPoint(x: x, y: y)
+        guard let route = routing(), let eventRecord = route.record("Fast Long Press") else { return (nil, .serverError("Display changed before touch.")) }
+        let point = route.point(CGPoint(x: x, y: y), size: screenSize)
         let eventPath = XCPointerEventPath(forTouchAt: point, offset: 0.0)
         eventPath.pressDown(atOffset: 0.0)
+        if route.display != nil {
+            eventPath.liftUp(atOffset: duration)
+            eventRecord.add(eventPath)
+            do { try eventRecord.synthesize(); return (["message": .string("Long pressed")], nil) }
+            catch { return (nil, .serverError("Long press unconfirmed.")) }
+        }
         // Hold with periodic samples at the SAME point. A path that only presses
         // and lifts carries no events in between, and UIKit's long-press
         // recognizer never sees the touch persist — WeChat opened the chat as if
@@ -130,9 +187,9 @@ class FastActionHandler {
     /// stops where the drag ended — no momentum, whatever the drag speed.
     func fastSwipe(fromX: Double, fromY: Double, toX: Double, toY: Double, duration: Double = 0.3,
                    hold: Double = 0.05) -> ([String: JSONValue]?, JSONRPCError?) {
-        let eventRecord = XCSynthesizedEventRecord(name: "Fast Swipe")
-        let startPoint = CGPoint(x: fromX, y: fromY)
-        let endPoint = CGPoint(x: toX, y: toY)
+        guard let route = routing(), let eventRecord = route.record("Fast Swipe") else { return (nil, .serverError("Display changed before touch.")) }
+        let startPoint = route.point(CGPoint(x: fromX, y: fromY), size: screenSize)
+        let endPoint = route.point(CGPoint(x: toX, y: toY), size: screenSize)
         let eventPath = XCPointerEventPath(forTouchAt: startPoint, offset: 0.0)
         eventPath.pressDown(atOffset: 0.0)
         eventPath.move(to: endPoint, atOffset: duration)
@@ -144,7 +201,7 @@ class FastActionHandler {
             var t = duration + 0.04
             var jitter = 0.3   // identical points may be coalesced away
             while t < duration + hold - 0.01 {
-                eventPath.move(to: CGPoint(x: endPoint.x, y: endPoint.y + jitter), atOffset: t)
+                eventPath.move(to: route.point(CGPoint(x: toX, y: toY + jitter), size: screenSize), atOffset: t)
                 jitter = -jitter
                 t += 0.04
             }

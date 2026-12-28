@@ -42,6 +42,12 @@ After a client delegation and a tentative speech match, Dive can start a local a
 
 For a literal request to press one visible key or button, [LiveControlModel](../App/LiveControlModel.swift) can select a unique match locally. AgentLoop still applies its safety checks. Dive Touch looks up the exact control again and asks XCTest to tap it once. This path works when the screenshot and control list disagree about the dimensions of an unfolded display. On a rotated window whose dimensions exactly transpose the app frame, the helper’s viewport can omit entire columns. Dive rechecks the same foreground app and window, then supplements its visible list with in-window controls from a second local tree read. It excludes inferred keypad positions. XCTest still requires a unique hittable target.
 
+### Nested controls and changing screens
+
+A navigation button can expose both a named outer control and a smaller icon button. For compact buttons, Dive sends the native frame with the target identity. Dive Touch checks the exact control again in the foreground app. If the named control is unreachable, it can use a single enabled, hittable descendant whose identifier matches the name and whose frame contains the parent's center. This happens **before** sending the only tap. A nearby icon or a raw screen point cannot substitute for the control.
+
+Unrelated feed changes can renumber a stable tab or toolbar item. Dive rechecks its identity and overlapping elements, and stops on ambiguity, movement or an overlay. An acknowledgement tells you a tap was sent. It cannot prove that the requested destination opened. Settings → Advanced distinguishes several reasons a tap was withheld. Install both app updates together.
+
 ### Icon-only controls
 
 When a name is missing, Dive can group up to 32 small native buttons, tabs and toolbar buttons into a numbered image for Sol. Each tile is cropped from the current screenshot or an aligned display frame. Its number refers to the control in the current accessibility tree. The image is sent in the same planning request. There is no app, symbol or position lookup table. A clear text match still takes the local path.

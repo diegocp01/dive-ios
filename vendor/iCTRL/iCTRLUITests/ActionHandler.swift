@@ -1837,13 +1837,16 @@ class ActionHandler {
         // For an icon, bounds identify a real native control, never a tap point.
         // A missing, ambiguous or moved control must not trigger a coordinate fallback.
         var expected: CGRect?
-        if let raw = params?["icon_frame"] {
-            guard label.isEmpty, [.button, .tab, .toolbarButton].contains(type),
+        let icon = params?["icon_frame"]
+        let named = params?["control_frame"]
+        if let raw = icon ?? named {
+            guard (icon != nil) == label.isEmpty, (named != nil) == !label.isEmpty,
+                  [.button, .tab, .toolbarButton].contains(type),
                   case let .array(values) = raw, values.count == 4,
                   let x = values[0].doubleValue, let y = values[1].doubleValue,
                   let w = values[2].doubleValue, let h = values[3].doubleValue,
-                  x.isFinite, y.isFinite, x >= 0, y >= 0, (18...140).contains(w), (18...100).contains(h)
-            else { return (nil, .serverError("Invalid icon bounds.")) }
+                  NavigationTarget.compact(CGRect(x: x, y: y, width: w, height: h))
+            else { return (nil, .serverError("Invalid control bounds.")) }
             expected = CGRect(x: x, y: y, width: w, height: h)
         } else if label.isEmpty && id.isEmpty {
             return (nil, .serverError("Missing control identity."))
@@ -1857,12 +1860,22 @@ class ActionHandler {
             return (nil, .serverError("Foreground unavailable."))
         }
         var dispatched = false
+        var reason = "No unique matching control. No tap sent."
         let raised = ObjCException.catching {
             let target = XCUIApplication(bundleIdentifier: bid)
-            let predicate = NSPredicate(format: "label == %@ AND identifier == %@", label, id)
+            // A missing AX attribute can be nil in predicates but read as
+            // an empty string through XCTest. Check both properties below.
+            let predicate: NSPredicate
+            if named != nil && id.isEmpty {
+                predicate = NSPredicate(format: "label == %@", label)
+            } else if icon != nil && !id.isEmpty {
+                predicate = NSPredicate(format: "identifier == %@", id)
+            } else {
+                predicate = NSPredicate(format: "label == %@ AND identifier == %@", label, id)
+            }
             let matches = target.descendants(matching: type).matching(predicate)
             let control: XCUIElement
-            if expected != nil {
+            if icon != nil {
                 guard matches.count <= 32 else { return }
                 let candidates = matches.allElementsBoundByIndex.filter { sameFrame($0.frame) }
                 guard candidates.count == 1, let only = candidates.first else { return }
@@ -1871,16 +1884,54 @@ class ActionHandler {
                 guard matches.count == 1 else { return }
                 control = matches.firstMatch
             }
-            guard control.safeIsHittable, target.state == .runningForeground,
-                  self.systemAlertBlocks() == nil, self.resolveForegroundBundleId() == bid,
-                  !LockStateMonitor.shared().isLocked else { return }
-            if expected != nil {
-                guard control.label == label, control.identifier == id, sameFrame(control.frame) else { return }
+            // Resolve each group of attributes from one native snapshot.
+            // Repeated live reads can each walk the entire feed.
+            func snapshot(_ element: XCUIElement) -> XCUIElementSnapshot? {
+                ForegroundApp.safeSnapshot(ofElement: element) as? XCUIElementSnapshot
             }
-            control.tap()
+            func parentSnapshot() -> XCUIElementSnapshot? {
+                guard let snap = snapshot(control), snap.label == label, snap.identifier == id,
+                      sameFrame(snap.frame), snap.isEnabled else { return nil }
+                return snap
+            }
+            reason = "Control not hittable. No tap sent."
+            let recipient: XCUIElement
+            var nested: XCUIElementSnapshot?
+            if control.safeIsHittable {
+                recipient = control
+            } else {
+                // Resolve the native child before any tap. Require a single
+                // nested button with an equivalent identity, never a sibling
+                // or a coordinate derived from the parent.
+                guard named != nil, let parent = parentSnapshot() else { return }
+                let children = control.descendants(matching: .button)
+                guard children.count == 1 else { return }
+                let child = children.firstMatch
+                guard let snap = snapshot(child), snap.label.isEmpty, snap.isEnabled,
+                      NavigationTarget.matchesIcon(in: parent.frame, label: label,
+                                                   child: snap.frame, identifier: snap.identifier),
+                      child.safeIsHittable else { return }
+                nested = snap
+                recipient = child
+            }
+            reason = "Foreground or control changed. No tap sent."
+            guard target.state == .runningForeground, self.systemAlertBlocks() == nil,
+                  self.resolveForegroundBundleId() == bid, !LockStateMonitor.shared().isLocked else { return }
+            if expected != nil {
+                guard let parent = parentSnapshot() else { return }
+                if let nested {
+                    guard let child = snapshot(recipient), child.label.isEmpty, child.isEnabled,
+                          child.identifier == nested.identifier, child.frame == nested.frame,
+                          NavigationTarget.matchesIcon(in: parent.frame, label: label,
+                                                       child: child.frame, identifier: child.identifier),
+                          recipient.safeIsHittable else { return }
+                }
+            }
+            recipient.tap()
             dispatched = true
         }
-        guard raised == nil, dispatched else { return (nil, .serverError("Named tap unconfirmed.")) }
+        if raised != nil { return (nil, .serverError("Named tap unconfirmed.")) }
+        guard dispatched else { return (nil, .serverError(reason)) }
         return (["tapped": .bool(true)], nil)
     }
 

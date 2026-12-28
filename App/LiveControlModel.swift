@@ -25,8 +25,18 @@ final class LiveControlModel: ActionModel, @unchecked Sendable {
                 $0.action.isTap && ($0.outcome == "ok" || $0.outcome.hasPrefix("touch sent") || $0.outcome.hasPrefix("no visible change") ||
                                     $0.outcome.hasPrefix("screen changed;"))
             }
-            let unchanged = request.history.contains { $0.outcome.contains("no visible change") }
-            let result = sent ? (unchanged ? "Tap sent. No visible change." : "Tap sent once.") : "Tap not confirmed."
+            let withheld = request.history.contains {
+                $0.action.isTap && ($0.outcome.hasPrefix("not tapped: target changed") ||
+                                    $0.outcome.hasPrefix("not performed: layout changed"))
+            }
+            let unchanged = request.history.contains {
+                $0.action.isTap && ($0.outcome.contains("no visible change") ||
+                                    $0.outcome.hasPrefix("touch sent, controls unchanged"))
+            }
+            let result: String
+            if sent { result = unchanged ? "Tap sent once. The result is unverified." : "Tap sent once." }
+            else if withheld { result = "The screen changed before the tap. No tap sent." }
+            else { result = "Tap not confirmed." }
             return Self.emit(.done(summary: result))
         }
         if let launch = lock.withLock({ launch }) {

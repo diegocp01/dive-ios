@@ -27,8 +27,8 @@ extension RunnerClient: LiveLockChecking, LiveNamedTapping {
             "bundle_id": .string(bundleID), "element_kind": .string(element.kind),
             "label": .string(element.label), "identifier": .string(element.identifier)
         ]
-        if LiveIcons.candidate(element) {
-            params["icon_frame"] = .array([element.x, element.y, element.width, element.height].map(JSONValue.number))
+        if element.isCompactButton {
+            params[element.label.isEmpty ? "icon_frame" : "control_frame"] = .array([element.x, element.y, element.width, element.height].map(JSONValue.number))
         }
         let result = try await call("tap_named_control", params)
         guard result["tapped"]?.boolValue == true else {
@@ -100,6 +100,12 @@ enum LiveLaunch {
         switch status.label {
         case "Model Error": reason = "Planning failed"
         case "Phone Error" where status.detail.hasPrefix("Screen changed"): reason = "Screen changed"
+        case "Phone Error" where status.detail.hasSuffix("No unique matching control. No tap sent."):
+            reason = "No unique control · No tap sent"
+        case "Phone Error" where status.detail.hasSuffix("Control not hittable. No tap sent."):
+            reason = "Control unreachable · No tap sent"
+        case "Phone Error" where status.detail.hasSuffix("No tap sent."):
+            reason = "Control changed · No tap sent"
         case "Phone Error": reason = "Control check or action failed"
         case "Step Limit": reason = "Step limit reached"
         default: reason = "Request stopped"
@@ -386,9 +392,20 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         let icon: Bool
         if case let .tap(index) = action { icon = old.iconTiles[index] != nil }
         else { icon = false }
-        let named = mode == .named || mode == .controls || icon
+        // A planner-selected navigation item can be a native target even
+        // when the planner saw a screenshot. Do not aim at its old center.
+        let navigation: Bool
+        if case let .tap(index) = action, let item = old.element(index),
+           phone is any LiveNamedTapping, (mode == .controls || mode == .visual),
+           !icon, !item.label.isEmpty,
+           (["Tab", "ToolbarButton"].contains(item.kind) ||
+            (item.kind == "Button" && (!item.identifier.isEmpty || Self.hasNestedIcon(item, on: old)))),
+           LiveControlModel.unique(item, on: old) {
+            navigation = true
+        } else { navigation = false }
+        let named = mode == .named || mode == .controls || icon || navigation
         if named {
-            guard old.jpeg == nil || icon else { throw LayoutChangedBeforeDispatch() }
+            guard old.jpeg == nil || icon || navigation else { throw LayoutChangedBeforeDispatch() }
             switch action {
             case .tap: break
             case .open where mode == .controls: break
@@ -428,7 +445,9 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
                               case let .tap(freshIndex) = selection(on: current),
                               var fresh = current.element(freshIndex) else { throw ChangedScreen() }
                         fresh.index = index
-                        guard fresh == element else { throw ChangedScreen() }
+                        guard fresh == element, Self.sameTargetArea(element, old, current) else { throw ChangedScreen() }
+                    } else if navigation {
+                        guard Self.sameTargetArea(element, old, current) else { throw ChangedScreen() }
                     } else if old.elements != current.elements {
                         // An earlier key may update the display and renumber
                         // controls. Only continue on the same stable key grid.
@@ -483,6 +502,33 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         }
         if case .wait = action { return }
         lock.withLock { sent += 1 }
+    }
+
+    private static func hasNestedIcon(_ item: ScreenElement, on screen: Observation) -> Bool {
+        let frame = CGRect(x: item.x, y: item.y, width: item.width, height: item.height)
+        return screen.elements.contains { child in
+            child.kind == "Button" && child.label.isEmpty &&
+                NavigationTarget.matchesIcon(in: frame, label: item.label,
+                    child: CGRect(x: child.x, y: child.y, width: child.width, height: child.height),
+                    identifier: child.identifier)
+        }
+    }
+
+    /// Keep the same control and every overlapping element. A feed
+    /// updating elsewhere may change indices without moving the target.
+    private static func sameTargetArea(_ target: ScreenElement, _ old: Observation, _ fresh: Observation) -> Bool {
+        func region(_ screen: Observation) -> [ScreenElement] {
+            screen.elements.filter {
+                $0.x < target.x + target.width && $0.x + $0.width > target.x &&
+                $0.y < target.y + target.height && $0.y + $0.height > target.y
+            }.map { element in
+                var item = element
+                item.index = 0
+                return item
+            }
+        }
+        let before = region(old)
+        return !before.isEmpty && before == region(fresh)
     }
 
     private static func stableGrid(_ old: Observation, _ fresh: Observation, target: ScreenElement) -> Bool {

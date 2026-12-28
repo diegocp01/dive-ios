@@ -300,7 +300,7 @@ private struct OfflinePlanner: ActionModel {
     }
 }
 
-private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping, LiveLaunching {
+private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNativePaging, LiveLaunching {
     var launches = 0
     var reads = 0
     func liveAppID(named name: String) async throws -> String? { name == "x" ? "test.feed" : nil }
@@ -312,6 +312,13 @@ private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping, Live
     var failure = RunnerError.invalidResponse("dimensions disagree")
     func useMismatch() { failure = .displayMismatch }
     var taps = [ScreenElement]()
+    var pages = [SwipeDirection]()
+    var nativeOnly = false
+    func page(_ direction: SwipeDirection, in screen: Observation, nativeOnly: Bool) async throws {
+        pages.append(direction)
+        self.nativeOnly = nativeOnly
+        if failDispatch { throw RunnerError.timeout(method: "page_native", seconds: 1) }
+    }
     var pointActions = 0
     var failDispatch = false
     func failNext() { failDispatch = true }
@@ -676,6 +683,84 @@ extension LiveTests {
             for other in [frame, icon.offsetBy(dx: 50, dy: 0), CGRect(x: 48, y: 128, width: 18, height: 18)] {
                 XCTAssertFalse(NavigationTarget.matchesIcon(in: frame, label: title, child: other, identifier: title))
             }
+        }
+    }
+
+    func testNativePagingAfterDisplayMismatch() async throws {
+        for local in [false, true] {
+            for direction in [SwipeDirection.up, .down] {
+                let phone = NamedPhone(feed)
+                await phone.useMismatch()
+                let words = local ? "Please scroll down" : "Scroll down and find my books"
+                let lease = LivePhone(phone, frames: LiveFrames(), instruction: words)
+                await lease.prepare()
+                var old = Observation(jpeg: nil, width: 0, height: 0, elements: [])
+                if !local { old = try await lease.observe(includeImage: true) }
+                try await lease.perform(.swipe(direction), decidedFrom: old)
+                let pages = await phone.pages, points = await phone.pointActions, native = await phone.nativeOnly
+                XCTAssertEqual(pages, [direction])
+                XCTAssertEqual(native, !local)
+                XCTAssertEqual(points, 0)
+                XCTAssertEqual(lease.sentActions, 1)
+            }
+        }
+    }
+
+    func testPagingRejectsStaleOrSensitiveScreensAndUncertainRetries() async throws {
+        for change in ["keyboard", "secure", "fold", "switch", "timeout", "horizontal"] {
+            let phone = NamedPhone(feed)
+            await phone.useMismatch()
+            let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Scroll down")
+            await lease.prepare()
+            var changed = feed
+            switch change {
+            case "keyboard": changed.keyboardVisible = true
+            case "secure": changed.elements[0].kind = "SecureTextField"
+            case "fold": changed.width = 410
+            case "switch": changed.appBundleID = "different"
+            case "timeout": await phone.failNext()
+            default: break
+            }
+            await phone.change(changed)
+            let old = Observation(jpeg: nil, width: 0, height: 0, elements: [])
+            for _ in 0..<2 {
+                do {
+                    try await lease.perform(.swipe(change == "horizontal" ? .left : .up), decidedFrom: old)
+                    XCTFail("Unexpected dispatch")
+                } catch {}
+            }
+            let pages = await phone.pages, points = await phone.pointActions
+            XCTAssertEqual(pages.count, change == "timeout" ? 1 : 0)
+            XCTAssertEqual(points, 0)
+            XCTAssertEqual(lease.sentActions, 0)
+        }
+    }
+
+    func testPrimaryListRequiresVisibleCenterAcrossLayouts() {
+        XCTAssertNil(NavigationTarget.singleList([]))
+        XCTAssertEqual(NavigationTarget.singleList([(1, []), (3, [1, 2])]), 3)
+        XCTAssertNil(NavigationTarget.singleList([(1, []), (3, [1]), (4, [1])]))
+        for window in [CGRect(x: 0, y: 0, width: 960, height: 670), CGRect(x: 0, y: 0, width: 420, height: 880)] {
+            let list = window.insetBy(dx: 16, dy: 90)
+            let center = CGPoint(x: window.midX, y: window.midY)
+            XCTAssertTrue(NavigationTarget.primaryList(list, in: window))
+            for up in [true, false] {
+                let path = NavigationTarget.path(hit: center, frame: list, window: window, up: up)
+                XCTAssertEqual(path?.0, center)
+                XCTAssertEqual(path?.1.x, center.x)
+                XCTAssertEqual(path.map { $0.1.y < center.y }, up)
+                XCTAssertTrue(path.map { list.contains($0.1) } ?? false)
+            }
+            let item = CGRect(x: window.maxX - 64, y: window.maxY - 90, width: 44, height: 44)
+            let hit = CGPoint(x: item.midX + 3, y: item.midY)
+            XCTAssertEqual(NavigationTarget.path(hit: hit, frame: item, window: window, up: nil)?.0, hit)
+            XCTAssertNil(NavigationTarget.path(hit: hit, frame: item, window: window, up: true))
+            XCTAssertNil(NavigationTarget.path(hit: center, frame: item, window: window, up: nil))
+            XCTAssertNil(NavigationTarget.path(hit: .zero, frame: list, window: window, up: true))
+            XCTAssertNil(NavigationTarget.path(hit: CGPoint(x: CGFloat.nan, y: 4), frame: list, window: window, up: nil))
+            XCTAssertFalse(NavigationTarget.primaryList(window.offsetBy(dx: window.width, dy: 0), in: window))
+            XCTAssertFalse(NavigationTarget.primaryList(window.insetBy(dx: window.width / 3, dy: 0), in: window))
+            XCTAssertFalse(NavigationTarget.primaryList(window.insetBy(dx: 0, dy: window.height / 3), in: window))
         }
     }
 

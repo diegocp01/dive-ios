@@ -963,7 +963,7 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
     /// runs directly on the RPC queue — no main-thread hop, so it can't be delayed
     /// by (or delay) a slow UI action.
     private static let mainThreadMethods: Set<String> = [
-        "tap", "tap_named_control", "tap_points", "double_tap", "long_press", "swipe", "scroll", "drag",
+        "tap", "tap_named_control", "page_native", "tap_points", "double_tap", "long_press", "swipe", "scroll", "drag",
         "page", "page_down", "page_up", "collect",
         "type", "clear_text", "screenshot", "page_source", "view_tree", "ui_tree",
         "scroll_to_element", "scroll_to", "find_element", "tap_element", "find_and_tap",
@@ -1137,7 +1137,7 @@ final class iCTRLUITests: XCTestCase, UNUserNotificationCenterDelegate {
     // type: a field that rejects key events is typed again on the on-screen
     // keys, a tap per letter plus the candidate picks; and a false timeout
     // there invites a retry that enters the text twice.
-    private static let extendedTimeoutMethods: Set<String> = ["page_source", "find_and_tap", "tap_element", "collect", "screen_text", "type"]
+    private static let extendedTimeoutMethods: Set<String> = ["page_native", "tap_named_control", "page_source", "find_and_tap", "tap_element", "collect", "screen_text", "type"]
     private static let extendedRpcTimeout: TimeInterval = 15
 
     private static func rpcBudget(for method: String, params: [String: JSONValue]? = nil) -> TimeInterval {

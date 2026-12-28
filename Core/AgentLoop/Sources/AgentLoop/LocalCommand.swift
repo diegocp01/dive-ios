@@ -25,9 +25,9 @@ enum LocalCommand: Equatable {
             self = .stop
         case "home", "go home":
             self = .home
-        case "scroll down":
+        case "scroll down", "can you scroll down", "could you scroll down", "would you scroll down":
             self = .scrollDown
-        case "scroll up":
+        case "scroll up", "can you scroll up", "could you scroll up", "would you scroll up":
             self = .scrollUp
         default:
             return nil
@@ -47,5 +47,16 @@ enum LocalCommand: Equatable {
             words.append(word)
         }
         return words.joined(separator: " ")
+    }
+}
+
+extension AgentLoop {
+    /// Let Live prepare the same kind of observation the local command will
+    /// consume. Compound requests still go through ordinary visual planning.
+    public static func isLocalPage(_ text: String) -> Bool {
+        switch LocalCommand(utterance: text) {
+        case .scrollDown, .scrollUp: true
+        default: false
+        }
     }
 }

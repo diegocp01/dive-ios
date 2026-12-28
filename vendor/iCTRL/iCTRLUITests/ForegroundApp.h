@@ -1,3 +1,4 @@
+// Modified for Dive. See vendor/VENDORED.md.
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>   // CGRect in renderBoundedSnapshot:visibleRect:
 
@@ -7,6 +8,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Uses private XCTest accessibility APIs (same approach as WebDriverAgent).
 /// Returns nil if it cannot be determined.
 @interface ForegroundApp : NSObject
+
+// Dive navigation. Ask XCTest for the native hit point in a fresh snapshot.
++ (nullable NSArray<NSDictionary *> *)navigationNodesForBundleID:(NSString *)bundleID NS_SWIFT_NAME(navigationNodes(_:));
++ (nullable NSDictionary *)navigationHit:(id)snapshot application:(id)app scrolling:(BOOL)scrolling
+    NS_SWIFT_NAME(navigationHit(_:application:scrolling:));
 
 + (nullable NSString *)currentBundleID;
 /// pid of the app in front (SpringBoard at the home screen), from the

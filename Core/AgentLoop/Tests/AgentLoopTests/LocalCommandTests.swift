@@ -13,6 +13,9 @@ final class LocalCommandTests: XCTestCase {
         XCTAssertEqual(LocalCommand(utterance: "home"), .home)
         XCTAssertEqual(LocalCommand(utterance: "Please go home now"), .home)
         XCTAssertEqual(LocalCommand(utterance: "Scroll down."), .scrollDown)
+        XCTAssertEqual(LocalCommand(utterance: "Can you please scroll down?"), .scrollDown)
+        XCTAssertEqual(LocalCommand(utterance: "Could you scroll up, please?"), .scrollUp)
+        XCTAssertNil(LocalCommand(utterance: "Could you scroll down and find the date?"))
         XCTAssertEqual(LocalCommand(utterance: "scroll up, please"), .scrollUp)
     }
 

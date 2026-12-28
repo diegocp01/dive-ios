@@ -27,14 +27,35 @@ RPCMethod.swift and JSONRPCServer.swift. It resolves a single hittable key, butt
 in the unlocked foreground app and uses XCTest to tap it without point conversion.
 For an unlabeled button, tab or toolbar button, Dive can also supply the expected native
 frame in points. The helper requires a unique matching control of that type and frame,
-checks its bounds again before dispatch and never taps a raw point for this request.
+checks its bounds again before dispatch and rejects caller-supplied tap points.
 
 For compact named controls, Dive adds `control_frame` and includes the shared
 `NavigationTarget.swift` checks in the runner build. Before any dispatch,
-an unreachable named button can resolve to one enabled, hittable button
+a named button can resolve to one enabled, hittable button
 inside its native hierarchy with a matching name and centered bounds.
 The runner rechecks identity, foreground, alerts and lock state. It reports
 withheld taps separately from uncertain dispatch.
+
+## Native navigation and `page_native`
+
+Dive extends ForegroundApp.h/m to collect native snapshots with a bounded
+accessibility query. The optional `native_window` parameter on `page_source`
+returns the native tree in one read without OCR or clipping to the helper’s
+display. A missing tree at launch gets one read retry in the same foreground app.
+Dive clips to the app window locally. ActionHandler.swift validates
+compact controls and vertical lists against a second bounded snapshot.
+XCTest supplies the hit point, display ID and application orientation.
+XCTestPrivate-Bridging-Header.h exposes the display-aware event initializer.
+A missing or out-of-bounds hit point blocks the gesture.
+A five-second lookup deadline guards against delayed dispatch. A gesture
+already in progress can take longer to acknowledge.
+
+The new `page_native` method checks the foreground app and window and
+swipes one dominant visible native list. A parent pager is skipped when
+a single nested list qualifies. Separate candidates block the gesture.
+RPCMethod.swift, JSONRPCServer.swift and iCTRLUITests.swift register the
+method as a UI change on the main thread. Native taps and pages use the
+extended RPC timeout. Neither operation retries an uncertain dispatch.
 
 ## `tap_points`
 

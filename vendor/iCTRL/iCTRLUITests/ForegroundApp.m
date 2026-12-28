@@ -1,3 +1,4 @@
+// Modified for Dive. See vendor/VENDORED.md.
 #include <signal.h>
 #include <errno.h>
 #import "ForegroundApp.h"
@@ -792,6 +793,71 @@ static id ICTRLDeepestLabelledNode(id snapshot, NSUInteger depth) {
     } @catch (__unused NSException *e) {
         return nil;
     }
+}
+
+/// Keep the native accessibility object from a bounded walk. Rebuilding a
+/// label query walks every recycled row, even for a fixed navigation button.
++ (nullable NSArray<NSDictionary *> *)navigationNodesForBundleID:(NSString *)bundleID {
+    @try {
+        id root = [self boundedSnapshotForBundleID:bundleID maxDepth:30 maxChildren:32];
+        if (!root) return nil;
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:@[root, @[]]];
+        NSMutableArray *out = [NSMutableArray array];
+        NSInteger visited = 0;
+        while (stack.count) {
+            if (++visited > 4000) return nil;
+            NSArray *entry = stack.lastObject;
+            [stack removeLastObject];
+            id node = entry[0];
+            NSArray *ancestors = entry[1];
+            NSUInteger type = [[node valueForKey:@"elementType"] unsignedIntegerValue];
+            BOOL isList = type == XCUIElementTypeTable || type == XCUIElementTypeCollectionView ||
+                          type == XCUIElementTypeScrollView || type == XCUIElementTypeWebView;
+            BOOL isButton = type == XCUIElementTypeButton || type == XCUIElementTypeTab ||
+                            type == XCUIElementTypeToolbarButton;
+            NSArray *path = (isList || isButton) ? [ancestors arrayByAddingObject:@(visited)] : ancestors;
+            for (id child in [node valueForKey:@"children"]) {
+                [stack addObject:@[child, path]];
+            }
+            switch (type) {
+                case XCUIElementTypeWindow: case XCUIElementTypeAlert: case XCUIElementTypeKeyboard:
+                case XCUIElementTypeSecureTextField: case XCUIElementTypeTable: case XCUIElementTypeCollectionView:
+                case XCUIElementTypeScrollView: case XCUIElementTypeWebView: case XCUIElementTypeButton:
+                case XCUIElementTypeTab: case XCUIElementTypeToolbarButton: break;
+                default: continue;
+            }
+            NSValue *frame = [node valueForKey:@"frame"];
+            if (!frame) return nil;
+            [out addObject:@{@"node":node, @"type":@(type), @"frame":frame,
+                             @"index":@(visited), @"ancestors":ancestors,
+                             @"label":[node valueForKey:@"label"] ?: @"",
+                             @"identifier":[node valueForKey:@"identifier"] ?: @""}];
+        }
+        return out;
+    } @catch (__unused NSException *exception) { return nil; }
+}
+
+/// Resolving an XCUIElement again can fetch the whole feed, even when
+/// bound to an AX object. Ask XCTest to hit-test the bounded snapshot itself.
+/// Unknown selectors, missing attributes and inaccessible controls fail closed.
++ (nullable NSDictionary *)navigationHit:(id)snapshot application:(id)app scrolling:(BOOL)scrolling {
+    @try {
+        SEL hit = NSSelectorFromString(scrolling ? @"hitPointForScrolling:" : @"hitPoint:");
+        SEL display = NSSelectorFromString(@"_resolvedDisplayIDForSnapshot:");
+        if (![snapshot respondsToSelector:hit] || ![app respondsToSelector:display]) return @{@"failure":@"unsupported"};
+        if (![[snapshot valueForKey:@"enabled"] boolValue]) return @{@"failure":@"disabled"};
+        NSError *error = nil;
+        id (*locate)(id, SEL, NSError **) = (id (*)(id, SEL, NSError **))objc_msgSend;
+        id result = locate(snapshot, hit, &error);
+        if (error || !result) return @{@"failure":@"no hit"};
+        if (![[result valueForKey:@"hittable"] boolValue]) return @{@"failure":@"covered"};
+        NSValue *point = [result valueForKey:@"hitPoint"];
+        if (![point isKindOfClass:[NSValue class]] || strcmp(point.objCType, @encode(CGPoint))) return nil;
+        uint32_t (*resolve)(id, SEL, id) = (uint32_t (*)(id, SEL, id))objc_msgSend;
+        NSInteger orientation = [[app valueForKey:@"interfaceOrientation"] integerValue];
+        if (orientation < 1 || orientation > 4) return @{@"failure":@"orientation"};
+        return @{@"point":point, @"display":@(resolve(app, display, snapshot)), @"orientation":@(orientation)};
+    } @catch (__unused NSException *exception) { return nil; }
 }
 
 /// Human-readable element type name. Values are XCUIElementType's REAL raw

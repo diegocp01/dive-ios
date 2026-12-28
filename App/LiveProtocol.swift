@@ -44,6 +44,8 @@ enum LiveAPI {
         report before answering. Do not split the task or ask for each step. This includes pressing a visible key, entering a digit or tapping
         a named control. Delegate even when the video is unclear. The client checks the
         current controls and actual lock state before acting.
+        If the app opened but the next action failed, name the step that failed.
+        Do not claim phone controls are unavailable unless the helper reported that.
         Never guess lock state from video, a dark screen, a clock, or missing frames.
         The helper ends this call on lock. While connected never ask to unlock.
         A display mismatch is a targeting issue. Do not request passcodes.

@@ -104,6 +104,7 @@ final class SessionController: ObservableObject {
 
     @Published private(set) var liveProgress = ""
     @Published private(set) var liveTiming = ""
+    @Published private(set) var liveOutcome = ""
     @Published private(set) var live: LiveCall?
     @Published private(set) var liveActivity = LiveActivity.connecting
     @Published private(set) var replyLevel = 0.0
@@ -176,6 +177,7 @@ final class SessionController: ObservableObject {
         problem = ""
         utterances = []
         liveTiming = ""
+        liveOutcome = ""
         lastReply = ""
         lastTask = nil
         log.add("session started")
@@ -248,6 +250,7 @@ final class SessionController: ObservableObject {
         defer { startup = nil; isStarting = false }
         problem = ""
         liveTiming = ""
+        liveOutcome = ""
         liveFailed = false
         label = "Preparing Live"
         let startup = Task { [self] in
@@ -263,6 +266,10 @@ final class SessionController: ObservableObject {
             }
             let call = LiveCall(key: key, phone: runner)
             live = call
+            call.outcome = { [weak self, weak call] value in
+                guard let self, let call, self.live === call else { return }
+                self.liveOutcome = value
+            }
             call.timing = { [weak self, weak call] value in
                 guard let self, let call, self.live === call else { return }
                 self.liveTiming = value

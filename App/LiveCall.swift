@@ -68,12 +68,17 @@ enum LiveLaunch {
     /// Recognize the boundary of an explicit opening step. Never search
     /// arbitrary text for a launch or act on a negated/conditional request.
     static func firstStep(in speech: String) -> String? {
+        steps(in: speech)?.app
+    }
+
+    static func steps(in speech: String) -> (app: String, remainder: String)? {
         let line = speech.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !line.contains(#/\b(if|unless|instead|except|don't|never|not|cancel|stop)\b/#),
+        guard !line.contains(#/\b(if|unless|instead|except|don't|don’t|never|not|cancel|stop)\b/#),
               let boundary = line.firstMatch(of: #/(?:[,.;] +(?:and )?(?:then )?| (?:and then|and|then) )(?=[\p{L}\p{N}])/#)
         else { return nil }
         let clause = String(line[..<boundary.range.lowerBound])
-        return name(in: clause)
+        guard let app = name(in: clause) else { return nil }
+        return (app, String(line[boundary.range.upperBound...]))
     }
 
     static func uniqueID(for name: String, apps: [RunnerClientApp]) -> String? {
@@ -82,13 +87,39 @@ enum LiveLaunch {
         return ids.count == 1 ? ids.first : nil
     }
 
+    /// Safe to keep in Settings. Exclude screen text, transcript and raw errors.
+    static func outcome(_ status: AgentStatus, openedApp: Bool, sent: Int) -> String {
+        let summary = openedApp && sent == 1 ? "App opened · No further action confirmed"
+            : sent == 0 ? "No action confirmed" : "Actions sent · \(sent)"
+        guard status.phase == .error else { return summary }
+        let reason: String
+        switch status.label {
+        case "Model Error": reason = "Planning failed"
+        case "Phone Error" where status.detail.hasPrefix("Screen changed"): reason = "Screen changed"
+        case "Phone Error": reason = "Control check or action failed"
+        case "Step Limit": reason = "Step limit reached"
+        default: reason = "Request stopped"
+        }
+        return summary + " · " + reason
+    }
+
     struct RunnerClientApp {
         let name: String
         let id: String
     }
 }
 
-extension RunnerClient {
+protocol LiveLaunching: Sendable {
+    func liveAppID(named name: String) async throws -> String?
+    func launchInForeground(_ id: String) async throws -> Bool
+}
+
+extension RunnerClient: LiveLaunching {
+    func launchInForeground(_ id: String) async throws -> Bool {
+        let result = try await call("launch_app", ["bundle_id": .string(id)])
+        return result["foreground_app"]?.stringValue == id
+    }
+
     func liveAppID(named name: String) async throws -> String? {
         let response: [String: JSONValue]
         do {
@@ -136,6 +167,8 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     private let frames: LiveFrames
 
     private let instruction: String
+    private var verifiedTap: String?
+    private var controlInstruction: String { lock.withLock { verifiedTap ?? instruction } }
     private enum Route { case undecided, named, visual, controls }
     private var route = Route.undecided
     private var preparedLook: (Observation, Int)?
@@ -180,7 +213,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     func prepare() async {
         guard let revision = frames.revision else { return }
         do {
-            if let runner = phone as? RunnerClient,
+            if let runner = phone as? any LiveLaunching,
                let name = LiveLaunch.firstStep(in: instruction) ?? LiveLaunch.name(in: instruction) {
                 try await checkUnlock()
                 if let id = try await runner.liveAppID(named: name) {
@@ -198,7 +231,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     }
 
     func tryLaunch(_ speech: String) async throws -> Bool? {
-        guard let runner = phone as? RunnerClient, let name = LiveLaunch.name(in: speech) else { return nil }
+        guard let runner = phone as? any LiveLaunching, let name = LiveLaunch.name(in: speech) else { return nil }
         guard let revision = frames.revision else { throw ChangedScreen() }
         let id: String
         if let cached = lock.withLock({ preparedApp }), cached.name == name {
@@ -212,11 +245,32 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         guard frames.revision == revision else { throw ChangedScreen() }
         lock.withLock { stage = .launch }
         markDispatch()
-        let result = try await runner.call("launch_app", ["bundle_id": .string(id)])
+        let inFront = try await runner.launchInForeground(id)
         lock.withLock { sent += 1; stage = .verify }
-        guard result["foreground_app"]?.stringValue == id else {
+        guard inFront else {
             try await checkUnlock()
             return false
+        }
+        // Reuse the foreground check as the first control lookup. The named read
+        // recovers columns clipped on a rotated display. A loading view gets a
+        // fresh read in the loop. No tap is sent during app verification.
+        if let steps = LiveLaunch.steps(in: instruction), steps.app == name,
+           LiveControlModel.command(steps.remainder) != nil,
+           lock.withLock({ route == .undecided }), phone is any LiveNamedTapping {
+            try await checkUnlock()
+            guard let version = frames.revision else { throw ChangedScreen() }
+            let screen = try await readNamed(version)
+            guard screen.appBundleID == id else { return false }
+            let match = LiveControlModel.selection(for: .init(instruction: steps.remainder, observation: screen))
+            lock.withLock {
+                lastApp = id
+                verifiedTap = steps.remainder
+                if match != nil {
+                    route = .named
+                    preparedLook = (screen, version)
+                }
+            }
+            return true
         }
         let screen = try await observe(includeImage: false)
         return screen.appBundleID == id
@@ -253,7 +307,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         // A fresh planning pass can regain normal visual support on a
         // different display or in a new app. Never reuse a previous size.
         if includeImage, (mode == .undecided || mode == .named), phone is any LiveNamedTapping,
-           LiveControlModel.command(instruction) != nil {
+           LiveControlModel.command(controlInstruction) != nil {
             let controls = try await readNamed(revision)
             let hasMatch = selection(on: controls) != nil
             let named = lock.withLock {
@@ -293,7 +347,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     }
 
     private func selection(on screen: Observation) -> Action? {
-        LiveControlModel.selection(for: .init(instruction: instruction, observation: screen))
+        LiveControlModel.selection(for: .init(instruction: controlInstruction, observation: screen))
     }
 
     func perform(_ action: Action, decidedFrom old: Observation) async throws {
@@ -333,8 +387,13 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
                         throw ChangedScreen()
                     }
                     if mode == .named {
-                        guard current.element(index) == element, selection(on: old) == action,
-                              selection(on: current) == action else { throw ChangedScreen() }
+                        // A feed can insert rows before a fixed tab. Resolve the
+                        // command again and tolerate only a changed list number.
+                        guard selection(on: old) == action,
+                              case let .tap(freshIndex) = selection(on: current),
+                              var fresh = current.element(freshIndex) else { throw ChangedScreen() }
+                        fresh.index = index
+                        guard fresh == element else { throw ChangedScreen() }
                     } else if old.elements != current.elements {
                         // An earlier key may update the display and renumber
                         // controls. Only continue on the same stable key grid.
@@ -433,6 +492,7 @@ final class LiveCall {
     private var metering: Task<Void, Never>?
     var progress: ((String) -> Void)?
     var timing: ((String) -> Void)?
+    var outcome: ((String) -> Void)?
     var update: ((String, String, String) -> Void)?
     var preview: ((ScreenPointer) -> Void)?
     var finished: ((LiveEnd) -> Void)?
@@ -616,6 +676,7 @@ final class LiveCall {
                 await withTaskCancellationHandler { await pending.task.value } onCancel: { pending.task.cancel() }
             }
             guard !Task.isCancelled else { return }
+            var openedApp = false
             do {
                 let first = LiveLaunch.firstStep(in: request.text)
                 if let verified = try await lease.tryLaunch(first.map { "Open " + $0 } ?? request.text) {
@@ -624,6 +685,7 @@ final class LiveCall {
                                      status: verified ? "App opened · Verified" : "Launch unverified")
                         return
                     }
+                    openedApp = true
                     model.recordLaunch(name: first, bundleID: lease.observedApp)
                     self?.progress?("App opened · Continuing")
                 }
@@ -642,9 +704,8 @@ final class LiveCall {
                 if status.phase == .done || status.phase == .error || status.phase == .listening {
                     let result = status.phase == .listening ? "Gesture issued. Check the current screen."
                         : "\(status.label). \(status.detail)"
-                    let count = lease.sentActions
-                    let label = count == 0 ? "Reply only · No action sent" : "Actions sent · \(count)"
-                    finish(request, result: "\(label). \(result)", status: status.phase == .error ? "Action stopped" : label)
+                    let label = LiveLaunch.outcome(status, openedApp: openedApp, sent: lease.sentActions)
+                    finish(request, result: "\(label). \(result)", status: label)
                     return
                 }
                 if status.phase == .acting { progress?("Dive Touch · Acting") }
@@ -660,8 +721,11 @@ final class LiveCall {
         prior = (request.text, active.lease.observedApp, now)
         cancelAction(report: false)
         if let failure = screen.frames.failure { end(failure); return }
+        outcome?(status)
         if let delay = active.lease.elapsedFromTranscript(turns.lastInput) {
             timing?(String(format: "Transcript to first action · %.2f s", delay))
+        } else {
+            timing?("")
         }
         progress?(status)
         activity?(.ready)

@@ -1,12 +1,18 @@
 import StardiveProtocol
 import UIKit
 
+extension ScreenElement {
+    var isCompactButton: Bool {
+        ["Button", "Tab", "ToolbarButton"].contains(kind) &&
+            NavigationTarget.compact(CGRect(x: x, y: y, width: width, height: height))
+    }
+}
+
 /// Show the planner the pixels *inside* real controls. Numbers come from
 /// this observation alone. Neither model pixels nor tile positions are taps.
 enum LiveIcons {
     static func candidate(_ e: ScreenElement) -> Bool {
-        e.label.isEmpty && ["Button", "Tab", "ToolbarButton"].contains(e.kind) &&
-            (18...140).contains(e.width) && (18...100).contains(e.height)
+        e.label.isEmpty && e.isCompactButton
     }
 
     static func attach(to screen: inout Observation, image: @autoclosure () -> Data?) {

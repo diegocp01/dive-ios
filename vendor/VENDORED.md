@@ -29,6 +29,13 @@ For an unlabeled button, tab or toolbar button, Dive can also supply the expecte
 frame in points. The helper requires a unique matching control of that type and frame,
 checks its bounds again before dispatch and never taps a raw point for this request.
 
+For compact named controls, Dive adds `control_frame` and includes the shared
+`NavigationTarget.swift` checks in the runner build. Before any dispatch,
+an unreachable named button can resolve to one enabled, hittable button
+inside its native hierarchy with a matching name and centered bounds.
+The runner rechecks identity, foreground, alerts and lock state. It reports
+withheld taps separately from uncertain dispatch.
+
 ## `tap_points`
 
 A new RPC method, `tap_points {points: [[x, y], …], gap?}`, taps one or more points in order as

@@ -45,6 +45,8 @@ enum LiveAPI {
         a named control. Delegate even when the video is unclear. The client checks the
         current controls and actual lock state before acting.
         If the app opened but the next action failed, name the step that failed.
+        Distinguish a withheld tap from a tap sent with an unverified result.
+        Never say a tap failed to register just because the result is unverified.
         Do not claim phone controls are unavailable unless the helper reported that.
         Never guess lock state from video, a dark screen, a clock, or missing frames.
         The helper ends this call on lock. While connected never ask to unlock.

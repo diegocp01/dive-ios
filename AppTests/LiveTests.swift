@@ -320,7 +320,7 @@ private actor NamedPhone: PhoneControl, LiveLockChecking, LiveNamedTapping, Live
     func liveLockState() async throws -> Bool? { false }
     func observe(includeImage: Bool) async throws -> Observation {
         reads += 1
-        if includeImage { throw failure }
+        if includeImage && screen.jpeg == nil { throw failure }
         screen.capturedAt = Date()
         return screen
     }
@@ -409,7 +409,13 @@ extension LiveTests {
         XCTAssertEqual(tap, .tap(element: 7))
         let next = try await first(.init(instruction: "Press 7", observation: keypad,
                                          history: [.init(action: .tap(element: 7), outcome: "not tapped: target changed")]))
-        XCTAssertEqual(next, .done(summary: "Tap not confirmed."))
+        XCTAssertEqual(next, .done(summary: "The screen changed before the tap. No tap sent."))
+        let sent = try await first(.init(instruction: "Press 7", observation: keypad,
+                                         history: [.init(action: .tap(element: 7), outcome: "touch sent, controls unchanged")]))
+        XCTAssertEqual(sent, .done(summary: "Tap sent once. The result is unverified."))
+        let unknown = try await first(.init(instruction: "Press 7", observation: keypad,
+                                            history: [.init(action: .tap(element: 7), outcome: "interrupted")]))
+        XCTAssertEqual(unknown, .done(summary: "Tap not confirmed."))
     }
 }
 
@@ -657,6 +663,81 @@ extension LiveTests {
         }
     }
 
+    func testNestedIconRequiresEquivalentNameAndCenteredBounds() {
+        let frame = CGRect(x: 48, y: 128, width: 48, height: 58)
+        let icon = CGRect(x: 58, y: 143, width: 27, height: 27)
+        XCTAssertTrue(NavigationTarget.matchesIcon(in: frame, label: "Saved Items", child: icon,
+                                                   identifier: "tabBar.savedItemsButton"))
+        for title in ["Library", "Search", "Notifications"] {
+            XCTAssertTrue(NavigationTarget.matchesIcon(in: frame, label: title, child: icon, identifier: "tab.\(title).icon"))
+            for wrong in ["", "delete.\(title)", "other", "\(title)History"] {
+                XCTAssertFalse(NavigationTarget.matchesIcon(in: frame, label: title, child: icon, identifier: wrong))
+            }
+            for other in [frame, icon.offsetBy(dx: 50, dy: 0), CGRect(x: 48, y: 128, width: 18, height: 18)] {
+                XCTAssertFalse(NavigationTarget.matchesIcon(in: frame, label: title, child: other, identifier: title))
+            }
+        }
+    }
+
+    func testNestedButtonWithoutParentIdentifierRechecksChild() async throws {
+        for changes in [false, true] {
+            var screen = feed
+            screen.jpeg = Data([1])
+            screen.elements = [
+                .init(index: 1, kind: "Button", label: "Library", x: 30, y: 100, width: 48, height: 58),
+                .init(index: 2, kind: "Button", label: "", identifier: "tabBar.libraryIcon",
+                      x: 40, y: 115, width: 27, height: 27)
+            ]
+            let phone = NamedPhone(screen)
+            let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Show my saved books")
+            let old = try await lease.observe(includeImage: true)
+            if changes { screen.elements[1].identifier = "tabBar.removeIcon" }
+            await phone.change(screen)
+            do {
+                try await lease.perform(.tap(element: 1), decidedFrom: old)
+                XCTAssertFalse(changes)
+            } catch is LivePhone.ChangedScreen { XCTAssertTrue(changes) }
+            let taps = await phone.taps, points = await phone.pointActions
+            XCTAssertEqual(taps, changes ? [] : [old.elements[0]])
+            XCTAssertEqual(points, 0)
+        }
+    }
+
+    func testPlannedNavigationSurvivesUnrelatedUpdatesAndRejectsOverlays() async throws {
+        for visual in [false, true] {
+            for change in ["feed", "overlay", "moved", "duplicate", "secure"] {
+                var view = feed
+                view.elements[0].label = "Library"
+                view.elements[0].identifier = "library.item"
+                if visual { view.jpeg = Data([1]) }
+                let phone = NamedPhone(view)
+                await phone.useMismatch()
+                let lease = LivePhone(phone, frames: LiveFrames(), instruction: "Find my saved items")
+                let old = try await lease.observe(includeImage: true)
+                var next = old
+                next.elements[0].index = 2
+                var other = ScreenElement(index: 1, kind: "StaticText", label: "New content",
+                                          x: 150, y: 100, width: 140, height: 32)
+                switch change {
+                case "overlay": other.x = 20; other.y = 245
+                case "moved": next.elements[0].x += 1
+                case "duplicate": other = view.elements[0]; other.x = 140
+                case "secure": other.kind = "SecureTextField"
+                default: break
+                }
+                next.elements.insert(other, at: 0)
+                await phone.change(next)
+                do {
+                    try await lease.perform(.tap(element: 1), decidedFrom: old)
+                    XCTAssertEqual(change, "feed")
+                } catch is LivePhone.ChangedScreen { XCTAssertNotEqual(change, "feed") }
+                let named = await phone.taps, points = await phone.pointActions
+                XCTAssertEqual(named, change == "feed" ? view.elements : [])
+                XCTAssertEqual(points, 0)
+            }
+        }
+    }
+
     func testLoadingViewGetsFreshControlsAndLaunchIsNotReplayed() async throws {
         var loading = feed
         loading.elements = []
@@ -689,6 +770,10 @@ extension LiveTests {
         let failed = AgentStatus(phase: .error, label: "Phone Error", detail: "Screen changed. Sensitive text")
         XCTAssertEqual(LiveLaunch.outcome(failed, openedApp: true, sent: 1),
                        "App opened · No further action confirmed · Screen changed")
+        let rejected = AgentStatus(phase: .error, label: "Phone Error",
+                                   detail: "Private data. Control not hittable. No tap sent.")
+        XCTAssertEqual(LiveLaunch.outcome(rejected, openedApp: true, sent: 1),
+                       "App opened · No further action confirmed · Control unreachable · No tap sent")
         let issue = AgentStatus(phase: .error, label: "Model Error", detail: "Sensitive text")
         XCTAssertEqual(LiveLaunch.outcome(issue, openedApp: true, sent: 1),
                        "App opened · No further action confirmed · Planning failed")

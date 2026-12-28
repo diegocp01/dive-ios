@@ -9,7 +9,7 @@ targets:
   iCTRLUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [iCTRLUITests, iCTRLKit]
+    sources: [iCTRLUITests, iCTRLKit, ../../Shared/NavigationTarget.swift]
     settings:
       base:
         SWIFT_VERSION: "5.0"

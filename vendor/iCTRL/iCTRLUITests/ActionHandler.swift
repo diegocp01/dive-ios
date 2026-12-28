@@ -1832,8 +1832,27 @@ class ActionHandler {
         ]
         guard let bid = params?["bundle_id"]?.stringValue, !bid.isEmpty, bid != "com.apple.springboard",
               let kind = params?["element_kind"]?.stringValue, let type = allowed[kind],
-              let label = params?["label"]?.stringValue, let id = params?["identifier"]?.stringValue,
-              !label.isEmpty || !id.isEmpty else { return (nil, .serverError("Invalid named control.")) }
+              let label = params?["label"]?.stringValue, let id = params?["identifier"]?.stringValue
+        else { return (nil, .serverError("Invalid named control.")) }
+        // For an icon, bounds identify a real native control, never a tap point.
+        // A missing, ambiguous or moved control must not trigger a coordinate fallback.
+        var expected: CGRect?
+        if let raw = params?["icon_frame"] {
+            guard label.isEmpty, [.button, .tab, .toolbarButton].contains(type),
+                  case let .array(values) = raw, values.count == 4,
+                  let x = values[0].doubleValue, let y = values[1].doubleValue,
+                  let w = values[2].doubleValue, let h = values[3].doubleValue,
+                  x.isFinite, y.isFinite, x >= 0, y >= 0, (18...140).contains(w), (18...100).contains(h)
+            else { return (nil, .serverError("Invalid icon bounds.")) }
+            expected = CGRect(x: x, y: y, width: w, height: h)
+        } else if label.isEmpty && id.isEmpty {
+            return (nil, .serverError("Missing control identity."))
+        }
+        func sameFrame(_ frame: CGRect) -> Bool {
+            guard let expected else { return true }
+            return abs(frame.minX - expected.minX) <= 1 && abs(frame.minY - expected.minY) <= 1 &&
+                abs(frame.width - expected.width) <= 1 && abs(frame.height - expected.height) <= 1
+        }
         guard !LockStateMonitor.shared().isLocked, resolveForegroundBundleId() == bid else {
             return (nil, .serverError("Foreground unavailable."))
         }
@@ -1842,11 +1861,22 @@ class ActionHandler {
             let target = XCUIApplication(bundleIdentifier: bid)
             let predicate = NSPredicate(format: "label == %@ AND identifier == %@", label, id)
             let matches = target.descendants(matching: type).matching(predicate)
-            guard matches.count == 1 else { return }
-            let control = matches.firstMatch
+            let control: XCUIElement
+            if expected != nil {
+                guard matches.count <= 32 else { return }
+                let candidates = matches.allElementsBoundByIndex.filter { sameFrame($0.frame) }
+                guard candidates.count == 1, let only = candidates.first else { return }
+                control = only
+            } else {
+                guard matches.count == 1 else { return }
+                control = matches.firstMatch
+            }
             guard control.safeIsHittable, target.state == .runningForeground,
                   self.systemAlertBlocks() == nil, self.resolveForegroundBundleId() == bid,
                   !LockStateMonitor.shared().isLocked else { return }
+            if expected != nil {
+                guard control.label == label, control.identifier == id, sameFrame(control.frame) else { return }
+            }
             control.tap()
             dispatched = true
         }

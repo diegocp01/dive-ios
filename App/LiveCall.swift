@@ -23,10 +23,14 @@ extension LiveNamedTapping {
 
 extension RunnerClient: LiveLockChecking, LiveNamedTapping {
     func tapNamed(_ element: ScreenElement, in bundleID: String) async throws {
-        let result = try await call("tap_named_control", [
+        var params: [String: JSONValue] = [
             "bundle_id": .string(bundleID), "element_kind": .string(element.kind),
             "label": .string(element.label), "identifier": .string(element.identifier)
-        ])
+        ]
+        if LiveIcons.candidate(element) {
+            params["icon_frame"] = .array([element.x, element.y, element.width, element.height].map(JSONValue.number))
+        }
+        let result = try await call("tap_named_control", params)
         guard result["tapped"]?.boolValue == true else {
             throw RunnerError.invalidResponse("Named tap unconfirmed.")
         }
@@ -167,6 +171,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
     private let frames: LiveFrames
 
     private let instruction: String
+    private var launchedAt = Date.distantPast
     private var verifiedTap: String?
     private var controlInstruction: String { lock.withLock { verifiedTap ?? instruction } }
     private enum Route { case undecided, named, visual, controls }
@@ -245,6 +250,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         guard frames.revision == revision else { throw ChangedScreen() }
         lock.withLock { stage = .launch }
         markDispatch()
+        lock.withLock { launchedAt = Date() }
         let inFront = try await runner.launchInForeground(id)
         lock.withLock { sent += 1; stage = .verify }
         guard inFront else {
@@ -259,14 +265,14 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
            lock.withLock({ route == .undecided }), phone is any LiveNamedTapping {
             try await checkUnlock()
             guard let version = frames.revision else { throw ChangedScreen() }
-            let screen = try await readNamed(version)
+            let screen = try await readNamed(version, instruction: steps.remainder)
             guard screen.appBundleID == id else { return false }
             let match = LiveControlModel.selection(for: .init(instruction: steps.remainder, observation: screen))
             lock.withLock {
                 lastApp = id
                 verifiedTap = steps.remainder
-                if match != nil {
-                    route = .named
+                if match != nil || !screen.iconTiles.isEmpty {
+                    route = match != nil ? .named : .controls
                     preparedLook = (screen, version)
                 }
             }
@@ -311,14 +317,24 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             let controls = try await readNamed(revision)
             let hasMatch = selection(on: controls) != nil
             let named = lock.withLock {
-                if route == .undecided { route = hasMatch ? .named : .visual }
-                return route == .named
+                if route == .undecided {
+                    route = hasMatch ? .named : controls.iconTiles.isEmpty ? .visual : .controls
+                }
+                return route == .named || route == .controls
             }
             if named { return controls }
             try await checkUnlock()
         }
         do {
-            let screen = try await phone.observe(includeImage: includeImage)
+            var screen: Observation
+            if let runner = phone as? RunnerClient {
+                screen = try await runner.observeLiveControls(includeImage: includeImage)
+            } else {
+                screen = try await phone.observe(includeImage: includeImage)
+            }
+            if includeImage, let image = screen.jpeg {
+                LiveIcons.attach(to: &screen, image: image)
+            }
             guard frames.revision == revision else { throw ChangedScreen() }
             try check()
             if includeImage && screen.jpeg != nil { lock.withLock { route = .visual } }
@@ -331,9 +347,19 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         }
     }
 
-    private func readNamed(_ revision: Int) async throws -> Observation {
+    private func readNamed(_ revision: Int, instruction: String? = nil) async throws -> Observation {
         guard let native = phone as? any LiveNamedTapping else { throw ChangedScreen() }
-        let screen = try await native.observeNamedControls()
+        var screen: Observation
+        if let runner = phone as? RunnerClient {
+            screen = try await runner.observeLiveControls(includeImage: false, namedOnly: true)
+        } else {
+            screen = try await native.observeNamedControls()
+        }
+        let command = instruction ?? controlInstruction
+        if LiveControlModel.selection(for: .init(instruction: command, observation: screen)) == nil {
+            let since = max(lock.withLock { launchedAt }, screen.capturedAt.addingTimeInterval(-4))
+            LiveIcons.attach(to: &screen, image: frames.referenceImage(since: since))
+        }
         try check()
         guard frames.revision == revision, screen.jpeg == nil else { throw ChangedScreen() }
         return screen
@@ -357,9 +383,12 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         if frames.layoutChanged(since: old.capturedAt) || (mode == .visual && old.jpeg == nil && old.width > 0) {
             throw LayoutChangedBeforeDispatch()
         }
-        let named = mode == .named || mode == .controls
+        let icon: Bool
+        if case let .tap(index) = action { icon = old.iconTiles[index] != nil }
+        else { icon = false }
+        let named = mode == .named || mode == .controls || icon
         if named {
-            guard old.jpeg == nil else { throw LayoutChangedBeforeDispatch() }
+            guard old.jpeg == nil || icon else { throw LayoutChangedBeforeDispatch() }
             switch action {
             case .tap: break
             case .open where mode == .controls: break
@@ -372,7 +401,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         case .home, .wait: break
         case .swipe where old.width == 0: break // Local paging, no screen target.
         default:
-            let current = try await observe(includeImage: false)
+            let current = try await observe(includeImage: icon && mode == .visual)
             guard !old.appBundleID.isEmpty, current.appBundleID == old.appBundleID,
                   current.keyboardVisible == old.keyboardVisible else { throw ChangedScreen() }
             guard current.width == old.width, current.height == old.height else {
@@ -382,7 +411,13 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             switch action {
             case .tap(let index):
                 guard let element = old.element(index) else { throw ChangedScreen() }
-                if named {
+                if icon {
+                    guard LiveIcons.unchanged(element, from: old, to: current) else { throw ChangedScreen() }
+                    target = element
+                    checked = current
+                } else if element.label.isEmpty && element.identifier.isEmpty {
+                    throw ChangedScreen()
+                } else if named {
                     guard LiveControlModel.unique(element, on: old), LiveControlModel.unique(element, on: current) else {
                         throw ChangedScreen()
                     }
@@ -424,9 +459,14 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             try lock.withLock {
                 guard !dispatchBlocked, !revoked else { throw CancellationError() }
                 if let lastNamed, lastNamed.screen.appBundleID == checked.appBundleID,
-                   lastNamed.screen.elements == checked.elements,
                    lastNamed.element.kind == target.kind, lastNamed.element.identifier == target.identifier,
-                   lastNamed.element.label == target.label { throw CancellationError() }
+                   lastNamed.element.label == target.label {
+                    if icon {
+                        if lastNamed.element.x == target.x && lastNamed.element.y == target.y {
+                            throw CancellationError()
+                        }
+                    } else if lastNamed.screen.elements == checked.elements { throw CancellationError() }
+                }
                 dispatchBlocked = true
             }
             // A thrown RPC may already have dispatched its event. Only

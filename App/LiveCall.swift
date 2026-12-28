@@ -32,7 +32,11 @@ extension RunnerClient: LiveLockChecking, LiveNativePaging {
             let size = try await call("device_info")
             try Task.checkCancellation()
             if size["point_width"]?.doubleValue == screen.width, size["point_height"]?.doubleValue == screen.height {
-                try await perform(.swipe(direction), decidedFrom: screen)
+                _ = try await call("page", [
+                    "direction": .string(direction == .up ? "down" : "up"), "settle": false,
+                    "bundle_id": .string(screen.appBundleID),
+                    "expected_width": .number(screen.width), "expected_height": .number(screen.height)
+                ])
                 return
             }
         }
@@ -82,10 +86,19 @@ enum LiveLaunch {
         }
     }
 
-    static func name(in speech: String) -> String? {
-        let text = speech.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    // Mobile Dive's local command approach. Strip only speech framing,
+    // never look for a command embedded inside a question or a negative.
+    private static func normalized(_ speech: String) -> String {
+        speech.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let launch = #/^(?:hey,? )?(?:(?:can|could|would) you )?(?:please )?(?:take me to|go to|open|launch|switch to) (?:the )?([\p{L}\p{N}][\p{L}\p{N} .'&+-]{0,60}?)(?: app)?(?:,? please)?$/#
+            .replacing(#/^(?:(?:okay|ok|hey|um|uh|dive)[,.]? )+/#, with: "")
+            .replacing(#/^(?:(?:can|could|would) you,? )?(?:please,? )?/#, with: "")
+            .replacing(#/^(open|launch|go to|take me to|switch to), /#) { String($0.1) + " " }
+    }
+
+    static func name(in speech: String) -> String? {
+        let text = normalized(speech)
+        let launch = #/^(?:take me to|go to|open(?: up)?|launch|switch to) (?:the )?["“]?([\p{L}\p{N}][\p{L}\p{N} .'&+-]{0,60}?)["”]?(?: app)?(?:,? for me)?(?:,? (?:please|now))?$/#
         guard let match = text.wholeMatch(of: launch) else { return nil }
         return String(match.1)
     }
@@ -97,7 +110,7 @@ enum LiveLaunch {
     }
 
     static func steps(in speech: String) -> (app: String, remainder: String)? {
-        let line = speech.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let line = normalized(speech)
         guard !line.contains(#/\b(if|unless|instead|except|don't|don’t|never|not|cancel|stop)\b/#),
               let boundary = line.firstMatch(of: #/(?:[,.;] +(?:and )?(?:then )?| (?:and then|and|then) )(?=[\p{L}\p{N}])/#)
         else { return nil }
@@ -162,7 +175,16 @@ protocol LiveLaunching: Sendable {
 extension RunnerClient: LiveLaunching {
     func launchInForeground(_ id: String) async throws -> Bool {
         let result = try await call("launch_app", ["bundle_id": .string(id)])
-        return result["foreground_app"]?.stringValue == id
+        if result["foreground_app"]?.stringValue == id { return true }
+        // Cold launches can outlast the initial reply. Only poll identity,
+        // never retry the launch or inspect the feed to prove it opened.
+        for _ in 0..<2 {
+            try await Task.sleep(for: .milliseconds(250))
+            try await LivePhone.requireUnlocked(self)
+            let info = try await call("device_info")
+            if info["system"]?["foreground_app"]?.stringValue == id { return true }
+        }
+        return false
     }
 
     func liveAppID(named name: String) async throws -> String? {
@@ -178,7 +200,18 @@ extension RunnerClient: LiveLaunching {
             guard let name = entry["name"]?.stringValue, let id = entry["bundle_id"]?.stringValue else { return nil }
             return .init(name: name, id: id)
         } ?? []
-        return LiveLaunch.uniqueID(for: name, apps: apps)
+        if apps.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            return LiveLaunch.uniqueID(for: name, apps: apps)
+        }
+        // iOS may return only previously opened apps. Ask for an exact
+        // catalog match locally. Never launch a partial App Store result.
+        guard response["source"]?.stringValue == "opened_history", response["local_catalog"]?.boolValue == true else { return nil }
+        let local = try await call("resolve_app", ["text": .string(name), "local_only": true])
+        guard local["local_only"]?.boolValue == true else { return nil }
+        return LiveLaunch.uniqueID(for: name, apps: local["apps"]?.arrayValue?.compactMap { entry in
+            guard let name = entry["name"]?.stringValue, let id = entry["bundle_id"]?.stringValue else { return nil }
+            return .init(name: name, id: id)
+        } ?? [])
     }
 }
 
@@ -300,10 +333,9 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         lock.withLock { launchedAt = Date() }
         let inFront = try await runner.launchInForeground(id)
         lock.withLock { sent += 1; stage = .verify }
-        guard inFront else {
-            try await checkUnlock()
-            return false
-        }
+        try await checkUnlock()
+        guard inFront else { return false }
+        lock.withLock { lastApp = id }
         // Reuse the foreground check as the first control lookup. The named read
         // recovers columns clipped on a rotated display. A loading view gets a
         // fresh read in the loop. No tap is sent during app verification.
@@ -325,8 +357,9 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             }
             return true
         }
-        let screen = try await observe(includeImage: false)
-        return screen.appBundleID == id
+        // A confirmed launch needs no screen tree. The action loop takes
+        // its own fresh observation before any further input.
+        return true
     }
 
     func observe(includeImage: Bool) async throws -> Observation {

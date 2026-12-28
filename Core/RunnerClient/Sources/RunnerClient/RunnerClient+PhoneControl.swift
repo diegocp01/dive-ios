@@ -80,7 +80,14 @@ extension RunnerClient: PhoneControl {
             throw RunnerError.invalidResponse("page_source returned no tree text")
         }
         let nodes = PageSource.parse(source)
-        let screen = try await screen(root: nodes.first { $0.kind == "Application" })
+        var screen = try await screen(root: nodes.first { $0.kind == "Application" })
+        // An unfolded app can retain a portrait root. Accept the transposed
+        // window only when the helper measured the same active panel.
+        if let window = ElementList.rotatedWindow(in: nodes),
+           tree["panel_width"]?.doubleValue == window.width,
+           tree["panel_height"]?.doubleValue == window.height {
+            screen = window
+        }
         // A portrait application frame can contain a landscape window.
         // The helper's SpringBoard viewport may have culled entire columns.
         if namedOnly, let window = ElementList.rotatedWindow(in: nodes),

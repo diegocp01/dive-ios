@@ -210,6 +210,17 @@ class ActionHandler {
         // Apps the user or a link opened never pass through launch_app; the
         // usual system ones are worth a probe each before giving up.
         for b in Self.commonSystemApps where !candidates.contains(b) { candidates.append(b) }
+        if ForegroundApp.displayInventory().count > 1 {
+            // Several apps can be foreground. Match the process that owns
+            // the active window, not whichever candidate reports foreground first.
+            for b in candidates.prefix(30) where b != springboard {
+                if ForegroundApp.processID(forBundleID: b) == pid {
+                    frontByPID[pid] = b
+                    return b
+                }
+            }
+            return nil
+        }
         for b in candidates.prefix(30) where b != springboard {
             if AppState(rawValue: ForegroundApp.appState(forBundleID: b)) == .foreground {
                 frontByPID[pid] = b
@@ -302,18 +313,31 @@ class ActionHandler {
 
     // MARK: - Screen Geometry (for progressive disclosure)
 
-    /// Cached point size. Reading `app.frame` triggers XCUITest quiescence waiting
-    /// (waits for the UI to be idle), which on animation-heavy apps can take many
-    /// seconds or time out. The screen size never changes during a session (rotation
-    /// aside), so we fetch it once lazily and reuse it — keeping the hot path (tap/
-    /// swipe validation + hint) free of quiescence.
     private var cachedPointSize: CGRect?
+    private var panelSize: (panel: DivePanel, size: CGSize)?
 
-    /// Logical point size of the screen — the coordinate space ALL tap/swipe/drag use.
-    /// Fetched once, then cached, to avoid repeated quiescence waits.
+    // OpenMinis/iCTRL 3776b77. SpringBoard can keep reporting the cover.
+    // Keep only dimensions, keyed by lit display and interface orientation.
     private var pointSize: CGRect {
         if let cached = cachedPointSize { return cached }
-        let frame = app.frame
+        let panel = DivePanel.current(app)
+        fastHandler.panel = panel
+        fastHandler.screenSize = .zero
+        let frame: CGRect
+        if let panel, panel.display != nil {
+            if panelSize?.panel != panel {
+                var size: CGSize?
+                _ = ObjCException.catching { size = XCUIScreen.main.screenshot().image.size }
+                guard let size, size.width > 0, size.height > 0, DivePanel.current(app) == panel else {
+                    return app.frame // routing remains disabled for this read
+                }
+                panelSize = (panel, CGSize(width: size.width.rounded(), height: size.height.rounded()))
+            }
+            guard let size = panelSize?.size else { return app.frame }
+            frame = CGRect(origin: .zero, size: size)
+        } else {
+            frame = app.frame
+        }
         // Refuse to cache a compatibility-mode reading. The runner has no launch
         // storyboard, so a size sourced from UIScreen (or an app.frame read
         // before SpringBoard is attached) comes back 320x480 on every device.
@@ -327,6 +351,7 @@ class ActionHandler {
             return frame
         }
         cachedPointSize = frame
+        fastHandler.screenSize = frame.size
         return frame
     }
 
@@ -424,7 +449,8 @@ class ActionHandler {
 
     func dispatch(method: String, params: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
         // Duo can change displays mid-turn. Refresh geometry on frame reads and gestures.
-        if ["screenshot", "page_source", "device_info", "tap_points", "swipe", "page"].contains(method) {
+        if ["screenshot", "page_source", "device_info", "tap_points", "swipe", "page", "page_native",
+            "tap_named_control", "tap", "scroll", "drag", "double_tap", "long_press"].contains(method) {
             cachedPointSize = nil
         }
         if ["long_press", "double_tap", "drag"].contains(method), params?["expected_width"] != nil {
@@ -436,6 +462,27 @@ class ActionHandler {
                 return (nil, .serverError("Display changed. Check the target and try again."))
             }
             if let err = systemAlertBlocks() { return (nil, err) }
+        }
+        if method == "page", let bid = params?["bundle_id"]?.stringValue {
+            let size = pointSize
+            guard !LockStateMonitor.shared().isLocked, bid != "com.apple.springboard",
+                  resolveForegroundBundleId() == bid,
+                  params?["expected_width"]?.doubleValue == size.width,
+                  params?["expected_height"]?.doubleValue == size.height else {
+                return (nil, .serverError("Window changed. No scroll sent."))
+            }
+            if let err = systemAlertBlocks() { return (nil, err) }
+        }
+        if method == "resolve_app", params?["local_only"]?.boolValue == true {
+            guard let name = params?["text"]?.stringValue, !name.isEmpty else {
+                return (nil, .serverError("Missing app name."))
+            }
+            let exact: [JSONValue] = Self.builtInApps.compactMap { item in
+                guard let title = item["name"], title.caseInsensitiveCompare(name) == .orderedSame,
+                      let id = item["bundle_id"], !id.isEmpty else { return nil }
+                return .object(["name": .string(title), "bundle_id": .string(id)])
+            }
+            return (["local_only": .bool(true), "apps": .array(exact)], nil)
         }
         if method == "page_source", params?["native_window"]?.boolValue == true {
             return navigationSource()
@@ -1379,8 +1426,8 @@ class ActionHandler {
 
     private func deviceInfo() -> ([String: JSONValue]?, JSONRPCError?) {
         let device = UIDevice.current
-        // Must be app.frame: it is the only source that reports TRUE device
-        // geometry from inside the runner (see compatibilityModeScreenBounds).
+        // Single-display devices use SpringBoard. On a foldable the lit
+        // display supplies the upright point dimensions.
         // This is why device_info stays on the main-thread/UI path despite the
         // cost — reporting a wrong coordinate space is worse than being slow,
         // since every tap the client sends is computed against these numbers.
@@ -1451,9 +1498,7 @@ class ActionHandler {
     }
 
     private func screenshot(_ cmd: ActionCommand) -> ([String: JSONValue]?, JSONRPCError?) {
-        // XCUIScreen.screenshot() grabs the current frame directly and does NOT
-        // wait for quiescence. Use the CACHED point size (not app.frame) so the
-        // screenshot path stays fast on animation-heavy apps.
+        // Size the output for the current panel before encoding.
         let frame = pointSize
         let deviceScale = scale  // native pixels-per-point (e.g. 3)
 
@@ -1496,7 +1541,16 @@ class ActionHandler {
             fullImage = XCUIScreen.main.screenshot().image
             scopedTo = nil
         }
-        if scopedTo == nil { readFrame = ScreenSettle.frame(from: fullImage) }
+        if scopedTo == nil {
+            if let panel = fastHandler.panel, panel.display != nil {
+                guard DivePanel.current(app) == panel, fullImage.size.width.rounded() == frame.width,
+                      fullImage.size.height.rounded() == frame.height else {
+                    panelSize = nil
+                    return (nil, .serverError("Display changed during capture."))
+                }
+            }
+            readFrame = ScreenSettle.frame(from: fullImage)
+        }
 
         // Resize on the server to targetScale so the client gets a smaller PNG.
         let targetPixelW = frame.width * targetScale
@@ -1874,8 +1928,8 @@ class ActionHandler {
         }
     }
 
-    /// The hit, display and orientation all come from XCTest. Neither the
-    /// planner nor the app supplies touch coordinates. No retry after synthesis.
+    /// XCTest hit-tests the control in upright window points. The active
+    /// panel determines the display and orientation for the synthesized event.
     private func navigationEvent(_ node: NativeNode, app: XCUIApplication, window: CGRect,
                                  up: Bool? = nil) -> XCSynthesizedEventRecord? {
         guard let hit = ForegroundApp.navigationHit(node.snapshot, application: app, scrolling: up != nil) else {
@@ -1886,21 +1940,16 @@ class ActionHandler {
             iCTRLUITests.logBuffer.append("Dive navigation: hit " + failure)
             return nil
         }
+        let bounds = pointSize
         guard let point = (hit["point"] as? NSValue)?.cgPointValue,
-              let display = hit["display"] as? UInt, let orientation = hit["orientation"] as? Int,
-              let (start, end) = NavigationTarget.path(hit: point, frame: node.frame, window: window, up: up)
-        else {
-            iCTRLUITests.logBuffer.append("Dive navigation: hit outside")
-            return nil
-        }
-        guard XCSynthesizedEventRecord.instancesRespond(to: NSSelectorFromString("initWithName:displayID:interfaceOrientation:")) else { return nil }
-        let record = XCSynthesizedEventRecord(name: "Dive navigation", displayID: display,
-                                              interfaceOrientation: orientation)
-        let path = XCPointerEventPath(forTouchAt: start, offset: 0)
+              let (start, end) = NavigationTarget.path(hit: point, frame: node.frame, window: window, up: up),
+              let route = fastHandler.routing(), route.display == nil || window == bounds,
+              let record = route.record("Dive navigation") else { return nil }
+        let path = XCPointerEventPath(forTouchAt: route.point(start, size: bounds.size), offset: 0)
         path.pressDown(atOffset: 0)
         if up != nil {
-            path.move(to: end, atOffset: 0.28)
-            path.move(to: end, atOffset: 0.36)
+            path.move(to: route.point(end, size: bounds.size), atOffset: 0.28)
+            path.move(to: route.point(end, size: bounds.size), atOffset: 0.36)
         }
         path.liftUp(atOffset: up == nil ? 0.05 : 0.39)
         record.add(path)
@@ -2293,6 +2342,9 @@ class ActionHandler {
         // would leave no time for settle.
         let fingerprintAfter = heavy || nowMonotonic - fpStart < 0.8
         while remaining > 1, drags < 4 {
+            if let bid = cmd.bundleId, LockStateMonitor.shared().isLocked || resolveForegroundBundleId() != bid || systemAlertUp() {
+                return (nil, .serverError(drags == 0 ? "Window changed. No scroll sent." : "Scroll interrupted."))
+            }
             let t = min(remaining, perDrag)
             let endY = goingDown ? fromY - t : fromY + t
             let r = fastHandler.fastSwipe(fromX: cx, fromY: fromY, toX: cx, toY: endY,
@@ -3057,6 +3109,7 @@ class ActionHandler {
         return ([
             "count": .int(items.count),
             "source": .string(fromHistory ? "opened_history" : "system"),
+            "local_catalog": .bool(true),
             "apps": .array(items),
             "hint": .string(hint),
         ], nil)
@@ -3418,6 +3471,7 @@ class ActionHandler {
         // SpringBoard's pid in front, so the pid never changes: look for one
         // every half second and stop waiting when it's there.
         var alertSeen = false
+        let multipleDisplays = ForegroundApp.displayInventory().count > 1
         if !wasFront {
             let deadline = min(nowMonotonic + 2.5, launchStart + 2.6)
             var polls = 0
@@ -3436,7 +3490,7 @@ class ActionHandler {
                     // already known as another app. (Asking XCTest for this
                     // app's pid instead can take seconds right after the launch.)
                     usleep(150_000)
-                    if ForegroundApp.frontmostPID() == pid, frontByPID[pid] == nil || frontByPID[pid] == bundleId {
+                    if !multipleDisplays, ForegroundApp.frontmostPID() == pid, frontByPID[pid] == nil || frontByPID[pid] == bundleId {
                         frontByPID[pid] = bundleId
                     }
                     break
@@ -3464,7 +3518,12 @@ class ActionHandler {
         // its state, which after a runner restart can take many seconds.
         let pidNow = ForegroundApp.frontmostPID()
         var front: String?
-        if let known = frontByPID[pidNow] {
+        if multipleDisplays {
+            if pidNow > 0, pidNow != springboardPID, ForegroundApp.processID(forBundleID: bundleId) == pidNow {
+                frontByPID[pidNow] = bundleId
+                front = bundleId
+            } else if pidNow == springboardPID { front = "com.apple.springboard" }
+        } else if let known = frontByPID[pidNow] {
             front = known
         } else if pidNow > 0, pidNow != before, pidNow != springboardPID {
             frontByPID[pidNow] = bundleId
@@ -3486,7 +3545,7 @@ class ActionHandler {
         // Not confirmed by asking XCTest for the app's state: under an alert
         // that can block for seconds, pushing launch_app past its 6s limit
         // and queueing the next read behind it.
-        if alert, front == "com.apple.springboard" {
+        if alert, !multipleDisplays, front == "com.apple.springboard" {
             front = bundleId
         }
         let total = nowMonotonic - launchStart
@@ -4590,6 +4649,11 @@ class ActionHandler {
             // on the first page_source after the tag was added.
             "source_channel": .string("ax"),
         ]
+        if let panel = fastHandler.panel, panel.display != nil, panel == DivePanel.current(app),
+           fastHandler.screenSize != .zero {
+            result["panel_width"] = .double(fastHandler.screenSize.width)
+            result["panel_height"] = .double(fastHandler.screenSize.height)
+        }
         let rootName = body.split(separator: "\n", maxSplits: 1).first.flatMap { line -> String? in
             guard line.hasPrefix("Application"), let r = line.range(of: "label: '") else { return nil }
             let rest = line[r.upperBound...]
@@ -8174,11 +8238,14 @@ class ActionHandler {
             }
             if let error = error { return (nil, error) }
             guard let path = path else { return (nil, .internalError) }
-            let record = XCSynthesizedEventRecord(name: "Continuous Path Drag")
-            let touch = XCPointerEventPath(forTouchAt: path.points[0], offset: 0.0)
+            guard let route = fastHandler.routing(), let record = route.record("Continuous Path Drag") else {
+                return (nil, .serverError("Display changed before drag."))
+            }
+            let size = pointSize.size
+            let touch = XCPointerEventPath(forTouchAt: route.point(path.points[0], size: size), offset: 0.0)
             touch.pressDown(atOffset: 0.0)
             for sample in path.samples {
-                touch.move(to: sample.point, atOffset: sample.offset)
+                touch.move(to: route.point(sample.point, size: size), atOffset: sample.offset)
             }
             touch.liftUp(atOffset: path.duration + 0.05)
             record.add(touch)
@@ -8216,9 +8283,12 @@ class ActionHandler {
 
         let duration = cmd.duration ?? 0.5
 
-        let eventRecord = XCSynthesizedEventRecord(name: "Drag")
-        let startPoint = CGPoint(x: fromX, y: fromY)
-        let endPoint = CGPoint(x: toX, y: toY)
+        let size = pointSize.size
+        guard let route = fastHandler.routing(), let eventRecord = route.record("Drag") else {
+            return (nil, .serverError("Display changed before drag."))
+        }
+        let startPoint = route.point(CGPoint(x: fromX, y: fromY), size: size)
+        let endPoint = route.point(CGPoint(x: toX, y: toY), size: size)
         let eventPath = XCPointerEventPath(forTouchAt: startPoint, offset: 0.0)
         eventPath.pressDown(atOffset: 0.0)
         eventPath.move(to: endPoint, atOffset: duration)

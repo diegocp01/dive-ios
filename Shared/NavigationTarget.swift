@@ -68,3 +68,42 @@ enum NavigationTarget {
         return false
     }
 }
+
+// Adapted from OpenMinis/iCTRL TouchSpace.swift at 3776b77 (Apache-2.0).
+// Only the automatic, multi-display transform is used by Dive.
+enum TouchRotation: String, Equatable {
+    /// The native grid is upright.
+    case none
+    /// Native grid = the upright screen turned 90° clockwise.
+    case cw
+    /// Native grid = the upright screen turned 90° counter-clockwise.
+    case ccw
+    /// Native grid = the upright screen turned 180°.
+    case half
+}
+
+enum TouchSpace {
+    /// An upright screen point (screen `size`, points) in the native grid.
+    static func toNative(_ p: CGPoint, rotation: TouchRotation, screen size: CGSize) -> CGPoint {
+        switch rotation {
+        case .none: return p
+        case .cw: return CGPoint(x: size.height - p.y, y: p.x)
+        case .ccw: return CGPoint(x: p.y, y: size.width - p.x)
+        case .half: return CGPoint(x: size.width - p.x, y: size.height - p.y)
+        }
+    }
+
+    static func turn(forInterfaceOrientation o: Int) -> TouchRotation {
+        switch o {
+        case 2: return .half
+        case 3: return .cw
+        case 4: return .ccw
+        default: return .none
+        }
+    }
+
+    static func mainDisplay(_ displays: [(id: UInt?, main: Bool)]) -> UInt? {
+        let active = displays.filter { $0.main }
+        return active.count == 1 ? active[0].id : nil
+    }
+}

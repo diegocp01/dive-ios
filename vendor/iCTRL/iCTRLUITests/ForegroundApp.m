@@ -837,14 +837,40 @@ static id ICTRLDeepestLabelledNode(id snapshot, NSUInteger depth) {
     } @catch (__unused NSException *exception) { return nil; }
 }
 
+// OpenMinis/iCTRL 3776b77, display inventory. See vendor/VENDORED.md.
+static id ICTRLKVC(id obj, NSString *key) {
+    if (!obj) { return nil; }
+    @try { return [obj valueForKey:key]; } @catch (__unused NSException *e) { return nil; }
+}
+
++ (NSArray<NSDictionary *> *)displayInventory {
+    NSMutableArray *out = [NSMutableArray array];
+    @try {
+        Class screenClass = NSClassFromString(@"XCUIScreen");
+        SEL screensSel = NSSelectorFromString(@"screens");
+        if (![screenClass respondsToSelector:screensSel]) { return out; }
+        NSArray *screens = [screenClass performSelector:screensSel];
+        for (id sc in screens) {
+            NSMutableDictionary *d = [NSMutableDictionary dictionary];
+            id did = ICTRLKVC(sc, @"displayID");
+            if ([did isKindOfClass:[NSNumber class]]) { d[@"display_id"] = did; }
+            id main = ICTRLKVC(sc, @"isMainScreen");
+            if ([main isKindOfClass:[NSNumber class]]) { d[@"main"] = main; }
+            id scale = ICTRLKVC(sc, @"scale");
+            if ([scale isKindOfClass:[NSNumber class]]) { d[@"scale"] = scale; }
+            [out addObject:d];
+        }
+    } @catch (__unused NSException *e) {}
+    return out;
+}
+
 /// Resolving an XCUIElement again can fetch the whole feed, even when
 /// bound to an AX object. Ask XCTest to hit-test the bounded snapshot itself.
 /// Unknown selectors, missing attributes and inaccessible controls fail closed.
 + (nullable NSDictionary *)navigationHit:(id)snapshot application:(id)app scrolling:(BOOL)scrolling {
     @try {
         SEL hit = NSSelectorFromString(scrolling ? @"hitPointForScrolling:" : @"hitPoint:");
-        SEL display = NSSelectorFromString(@"_resolvedDisplayIDForSnapshot:");
-        if (![snapshot respondsToSelector:hit] || ![app respondsToSelector:display]) return @{@"failure":@"unsupported"};
+        if (![snapshot respondsToSelector:hit]) return @{@"failure":@"unsupported"};
         if (![[snapshot valueForKey:@"enabled"] boolValue]) return @{@"failure":@"disabled"};
         NSError *error = nil;
         id (*locate)(id, SEL, NSError **) = (id (*)(id, SEL, NSError **))objc_msgSend;
@@ -853,10 +879,7 @@ static id ICTRLDeepestLabelledNode(id snapshot, NSUInteger depth) {
         if (![[result valueForKey:@"hittable"] boolValue]) return @{@"failure":@"covered"};
         NSValue *point = [result valueForKey:@"hitPoint"];
         if (![point isKindOfClass:[NSValue class]] || strcmp(point.objCType, @encode(CGPoint))) return nil;
-        uint32_t (*resolve)(id, SEL, id) = (uint32_t (*)(id, SEL, id))objc_msgSend;
-        NSInteger orientation = [[app valueForKey:@"interfaceOrientation"] integerValue];
-        if (orientation < 1 || orientation > 4) return @{@"failure":@"orientation"};
-        return @{@"point":point, @"display":@(resolve(app, display, snapshot)), @"orientation":@(orientation)};
+        return @{@"point":point};
     } @catch (__unused NSException *exception) { return nil; }
 }
 

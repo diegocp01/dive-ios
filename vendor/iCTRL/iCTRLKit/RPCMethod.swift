@@ -117,6 +117,7 @@ struct RPCMethodRegistry {
                 RPCParamDef(name: "element_kind", type: "string", required: true, description: "Exact control type such as Button, Key, Tab or Link"),
                 RPCParamDef(name: "label", type: "string", required: true, description: "Exact accessibility label"),
                 RPCParamDef(name: "identifier", type: "string", required: true, description: "Exact accessibility identifier"),
+                RPCParamDef(name: "icon_frame", type: "array", required: false, description: "Exact bounds of an icon-only native control [x,y,width,height]. No point taps."),
             ],
             returns: "{tapped}"
         ),

@@ -25,6 +25,9 @@ diff -ru -x .git /tmp/iCTRL vendor/iCTRL
 Dive adds this method to OpenMinis iCTRL in ActionHandler.swift, iCTRLUITests.swift,
 RPCMethod.swift and JSONRPCServer.swift. It resolves a single hittable key, button, tab, cell, link or menu control
 in the unlocked foreground app and uses XCTest to tap it without point conversion.
+For an unlabeled button, tab or toolbar button, Dive can also supply the expected native
+frame in points. The helper requires a unique matching control of that type and frame,
+checks its bounds again before dispatch and never taps a raw point for this request.
 
 ## `tap_points`
 

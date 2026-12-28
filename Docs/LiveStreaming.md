@@ -42,7 +42,13 @@ After a client delegation and a tentative speech match, Dive can start a local a
 
 For a literal request to press one visible key or button, [LiveControlModel](../App/LiveControlModel.swift) can select a unique match locally. AgentLoop still applies its safety checks. Dive Touch looks up the exact control again and asks XCTest to tap it once. This path works when the screenshot and control list disagree about the dimensions of an unfolded display. On a rotated window whose dimensions exactly transpose the app frame, the helper’s viewport can omit entire columns. Dive rechecks the same foreground app and window, then supplements its visible list with in-window controls from a second local tree read. It excludes inferred keypad positions. XCTest still requires a unique hittable target.
 
-Install both apps together. An older helper cannot perform this action and Dive will not retry it using coordinates.
+### Icon-only controls
+
+When a name is missing, Dive can group up to 32 small native buttons, tabs and toolbar buttons into a numbered image for Sol. Each tile is cropped from the current screenshot or an aligned display frame. Its number refers to the control in the current accessibility tree. The image is sent in the same planning request. There is no app, symbol or position lookup table. A clear text match still takes the local path.
+
+The model selects a control number. Before dispatch Dive checks the foreground, display, control type, position, size and icon pixels again. Dive Touch re-resolves a unique hittable native control and taps it with XCTest. A control that moves, changes or cannot be matched stops the tap. An assistant can misinterpret a symbol. Custom drawings without a native control and incompatible display geometry are outside this path. It does not make a control out of arbitrary pixels.
+
+Install **both** Dive and Dive Touch from the same revision. Older helpers cannot tap a button with no name or identifier. Dive will not retry an uncertain tap using coordinates.
 
 [LiveSol](../App/LiveSol.swift) sends other requests to the Responses API using GPT-6.2 Sol Ultrafast with low reasoning effort and storage disabled. Dive validates a complete plan before sending actions to the loop. Partial responses and a replay of a completed series of key taps are rejected. No automatic retry occurs after an uncertain tap.
 

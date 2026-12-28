@@ -60,6 +60,17 @@ struct LiveSol: ActionModel {
             say or done. No coordinates. Prefer a specific control over a container.
             """
         }
+        if let sheet = LiveIcons.sheet(grounded.observation.iconTiles) {
+            instructions += """
+
+            The last image is a grid of actual unlabeled controls cropped from this screen.
+            The number BELOW each picture is its element number. Interpret the icon by shape
+            and surrounding app context, even in unfamiliar apps. For one clear match reply
+            with tap <n> alone. Never tap grid coordinates. If ambiguous, ask for clarification.
+            Never infer permission for sensitive actions from an icon.
+            """
+            contents.append(["type": "input_image", "image_url": "data:image/png;base64," + sheet.base64EncodedString()])
+        }
         let body: [String: Any] = [
             "model": name, "service_tier": "ultrafast", "store": false,
             "reasoning": ["effort": "low"], "max_output_tokens": 1800,
@@ -86,11 +97,20 @@ struct LiveSol: ActionModel {
             guard part["type"] as? String == "output_text", let text = part["text"] as? String else { throw invalid }
             for line in text.split(whereSeparator: \.isNewline) where !line.allSatisfy(\.isWhitespace) {
                 guard let action = ActionLine.parse(String(line)) else { throw invalid }
-                if case let .tap(index) = action, request.observation.element(index) == nil { throw invalid }
+                if case let .tap(index) = action {
+                    guard let target = request.observation.element(index),
+                          !target.label.isEmpty || !target.identifier.isEmpty ||
+                          request.observation.iconTiles[index] != nil else { throw invalid }
+                }
+                if case .tapPoint = action, !request.observation.iconTiles.isEmpty { throw invalid }
                 actions.append(action)
             }
         }
         guard !actions.isEmpty else { throw invalid }
+        if actions.count > 1, actions.contains(where: {
+            if case let .tap(index) = $0 { return request.observation.iconTiles[index] != nil }
+            return false
+        }) { throw invalid }
         if let first = request.history.first, first.outcome == "verified in foreground",
            case let .open(opened) = first.action, case let .open(proposed) = actions.first,
            opened.caseInsensitiveCompare(proposed) == .orderedSame {

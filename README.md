@@ -57,6 +57,8 @@ With Use OpenAI enabled, tap **Start Live** to share your entire display and mic
 
 See [Live setup, costs and device checks](Docs/LiveStreaming.md). This mode needs a physical iPhone. The first build downloads the pinned WebRTC framework through Swift Package Manager.
 
+Live can also ask Sol to identify an icon-only button by its appearance across apps. This needs a native control and a matching image. Update **both Dive and Dive Touch** for this feature. See [how icon selection works](Docs/LiveStreaming.md#icon-only-controls).
+
 ## Watching and steering
 
 Speak in Live or use voice and text in the Talk fallback. In Talk you can interrupt a task with “Stop” or give a correction as it works. Try “Open Clock and switch to Timers” or “Type spring gardens in the search field and leave it there.” Check the result before continuing.

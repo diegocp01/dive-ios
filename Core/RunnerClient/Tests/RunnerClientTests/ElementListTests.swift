@@ -230,6 +230,22 @@ final class ElementListTests: XCTestCase {
         XCTAssertEqual(elements.map(\.label), ["Twice"])
     }
 
+    func testLiveIconControlsAreOptInAndNeverClippedOrInferred() {
+        let nodes = PageSource.parse("""
+        Application, {{0, 0}, {951, 669}}
+          Button, {{15, 200}, {46, 46}}
+          Tab, {{18, 300}, {40, 40}}
+          Button, {{930, 50}, {50, 50}}
+          Image, {{50, 350}, {50, 50}}
+          Button, {{20, 20}, {400, 200}}
+        """)
+        let window = Frame(x: 0, y: 0, width: 951, height: 669)
+        XCTAssertTrue(ElementList.elements(from: nodes, screen: window).isEmpty)
+        let icons = ElementList.namedElements(visible: [], full: nodes, window: window, icons: true)
+        XCTAssertEqual(icons.map(\.kind), ["Button", "Tab"])
+        XCTAssertTrue(icons.allSatisfy { $0.label.isEmpty && $0.identifier.isEmpty })
+    }
+
     // MARK: - Helpers
 
     private func fixtureElements(_ name: String, width: Double = 440, height: Double = 956) throws -> [ScreenElement] {

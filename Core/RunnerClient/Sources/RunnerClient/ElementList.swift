@@ -12,7 +12,7 @@ import StardiveProtocol
 ///   `enter`; `Observation.keyboardVisible` says the keyboard is up.
 /// - At least 4 points of it are on screen in each direction. The listed frame is clipped to the
 ///   screen, so the centre a tap aims at is on screen.
-/// - It has a label or an identifier (a text input's value counts as its label).
+/// - It has a label or identifier, or is a fully visible button in a Live icon read.
 /// - It adds something to the list. An Image inside a listed element is part of that control. A
 ///   StaticText inside a listed element is dropped when that element's label already says it, in
 ///   full or as some of its comma-separated parts ("Wi-Fi" inside "Wi-Fi, HomeWiFi"). An element
@@ -33,10 +33,10 @@ enum ElementList {
 
     /// Keep the visible content and recover only real, in-window
     /// controls. Never expose offscreen text or inferred keys to this path.
-    static func namedElements(visible: [PageNode], full: [PageNode], window: Frame) -> [ScreenElement] {
-        let original = elements(from: visible, screen: window, inferKeys: false)
+    static func namedElements(visible: [PageNode], full: [PageNode], window: Frame, icons: Bool = false) -> [ScreenElement] {
+        let original = elements(from: visible, screen: window, inferKeys: false, icons: icons)
         var result = original
-        for control in elements(from: full, screen: window, inferKeys: false) {
+        for control in elements(from: full, screen: window, inferKeys: false, icons: icons) {
             guard control.supportsNamedTap,
                   !original.contains(where: { $0.kind == control.kind && $0.label == control.label &&
                       $0.identifier == control.identifier && Frame(of: $0) == Frame(of: control) }) else { continue }
@@ -47,7 +47,7 @@ enum ElementList {
         return result
     }
 
-    static func elements(from nodes: [PageNode], screen: Frame, inferKeys: Bool = true) -> [ScreenElement] {
+    static func elements(from nodes: [PageNode], screen: Frame, inferKeys: Bool = true, icons: Bool = false) -> [ScreenElement] {
         var listed: [ScreenElement] = []
         var ancestors: [Ancestor] = []
         for (index, input) in nodes.enumerated() {
@@ -67,7 +67,11 @@ enum ElementList {
                   let visible = node.frame.intersection(sheet ?? screen),
                   visible.width >= minimumVisibleSide, visible.height >= minimumVisibleSide else { continue }
             let label = displayLabel(node)
-            guard !label.isEmpty || !node.identifier.isEmpty else { continue }
+            // Only opt-in Live icon reads may retain an anonymous native button.
+            // Never promote clipped regions, arbitrary images or text to buttons.
+            let icon = icons && visible == node.frame && ["Button", "Tab", "ToolbarButton"].contains(node.kind)
+                && (18...140).contains(visible.width) && (18...100).contains(visible.height)
+            guard !label.isEmpty || !node.identifier.isEmpty || icon else { continue }
 
             let rawLabel = oneLine(node.label)
             let enclosing = ancestors.filter { $0.listedLabel != nil && $0.frame.contains(node.frame) }

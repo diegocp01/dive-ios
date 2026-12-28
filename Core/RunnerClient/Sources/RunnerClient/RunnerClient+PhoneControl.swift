@@ -22,7 +22,12 @@ extension RunnerClient: PhoneControl {
         try await readScreen(includeImage: false, namedOnly: true)
     }
 
-    private func readScreen(includeImage: Bool, namedOnly: Bool) async throws -> Observation {
+    /// Keep the same numbering for visual reads and their no-image rechecks.
+    public func observeLiveControls(includeImage: Bool, namedOnly: Bool = false) async throws -> Observation {
+        try await readScreen(includeImage: includeImage, namedOnly: namedOnly, icons: true)
+    }
+
+    private func readScreen(includeImage: Bool, namedOnly: Bool, icons: Bool = false) async throws -> Observation {
         let sentAt = Date()
         async let page = call("page_source", ["visible_only": true])
         let image = includeImage ? try await screenshot() : nil
@@ -62,7 +67,7 @@ extension RunnerClient: PhoneControl {
             let keyboard = tree["keyboard"]?["visible"]?.boolValue == true ||
                 page["keyboard"]?["visible"]?.boolValue == true || full.contains { $0.kind == "Keyboard" }
             return Observation(jpeg: nil, width: window.width, height: window.height,
-                               elements: ElementList.namedElements(visible: nodes, full: full, window: window),
+                               elements: ElementList.namedElements(visible: nodes, full: full, window: window, icons: icons),
                                appBundleID: bundle, keyboardVisible: keyboard, capturedAt: sentAt)
         }
         // iCTRL uses the same cached dimensions to resize screenshots and validate taps.
@@ -73,7 +78,7 @@ extension RunnerClient: PhoneControl {
         }
         return Observation(
             jpeg: image?.jpeg, width: screen.width, height: screen.height,
-            elements: ElementList.elements(from: nodes, screen: screen, inferKeys: !namedOnly),
+            elements: ElementList.elements(from: nodes, screen: screen, inferKeys: !namedOnly, icons: icons),
             appBundleID: tree["bundle_id"]?.stringValue ?? "",
             keyboardVisible: tree["keyboard"]?["visible"]?.boolValue ?? nodes.contains { $0.kind == "Keyboard" },
             capturedAt: sentAt)

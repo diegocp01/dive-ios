@@ -1,6 +1,8 @@
 import XCTest
 import AgentLoop
 import CoreVideo
+import CoreImage
+import UIKit
 import RunnerClient
 import StardiveProtocol
 @testable import Stardive
@@ -798,5 +800,123 @@ extension LiveTests {
         let delay = try XCTUnwrap(lease.elapsedFromTranscript(end))
         XCTAssertGreaterThanOrEqual(delay, 0)
         XCTAssertNil(lease.elapsedFromTranscript(.infinity))
+    }
+}
+
+extension LiveTests {
+    /// No names, ids, app hints or fixed target order. Render real pixels in
+    /// both aspect ratios, then pass the synthetic display through LiveFrames.
+    private func icons(_ names: [String], wide: Bool = true) throws -> (Observation, CVPixelBuffer) {
+        let w = wide ? 951 : 466, h = wide ? 669 : 678
+        let controls = names.indices.map { i in
+            ScreenElement(index: i + 1, kind: "Button", label: "",
+                          x: wide ? 24 : Double(i * 70 + 36), y: wide ? Double(140 + i * 70) : 596,
+                          width: 56, height: 56)
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format).image { context in
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            for (e, name) in zip(controls, names) {
+                let glyph = UIImage(systemName: name)?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                glyph?.draw(in: CGRect(x: e.x + 12, y: e.y + 12, width: 32, height: 32))
+            }
+        }
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+        let frame = try XCTUnwrap(buffer)
+        CIContext().render(CIImage(cgImage: try XCTUnwrap(img.cgImage)), to: frame)
+        return (Observation(jpeg: nil, width: Double(w), height: Double(h), elements: controls,
+                            appBundleID: "test.feed"), frame)
+    }
+
+    func testIconOnlyRequestsUseRealTilesAndNativeDispatch() async throws {
+        for (symbols, instruction, selected, wide) in [
+            (["house", "magnifyingglass", "bell", "envelope"], "Tap the notifications bell", 3, true),
+            (["bolt", "paperplane", "circle", "sparkles"], "Press the lightning bolt", 1, false)
+        ] {
+            let (screen, pixels) = try icons(symbols, wide: wide)
+            let frames = LiveFrames()
+            frames.store(pixels)
+            let phone = NamedPhone(screen)
+            let lease = LivePhone(phone, frames: frames, instruction: instruction)
+            let read = try await lease.observe(includeImage: true)
+            XCTAssertTrue(read.elements.allSatisfy { $0.label.isEmpty && $0.identifier.isEmpty })
+            XCTAssertEqual(read.iconTiles.count, symbols.count)
+            let input = ModelRequest(instruction: instruction, observation: read)
+            let sol = LiveSol(key: "test-only", context: nil, session: .shared, frames: frames)
+            let body = try XCTUnwrap(sol.makeRequest(input).httpBody)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let inputs = try XCTUnwrap(json["input"] as? [[String: Any]])
+            let parts = try XCTUnwrap(inputs.first?["content"] as? [[String: String]])
+            let url = try XCTUnwrap(parts.last?["image_url"])
+            XCTAssertTrue(url.hasPrefix("data:image/png;base64,"))
+            let grid = try XCTUnwrap(Data(base64Encoded: String(url.dropFirst("data:image/png;base64,".count))))
+            let proof = XCTAttachment(data: grid, uniformTypeIdentifier: "public.png")
+            proof.name = wide ? "Unfolded icon grid" : "Folded icon grid"
+            proof.lifetime = .keepAlways
+            add(proof)
+            // Offline planner reply. Exercise parsing and dispatch without a network call.
+            func response(_ text: String) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["status": "completed", "output": [
+                    ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+                ]])
+            }
+            XCTAssertThrowsError(try LiveSol.plan(response("tap_xy 25 100"), for: input))
+            XCTAssertThrowsError(try LiveSol.plan(response("tap 1\ntap 2"), for: input))
+            let actions = try LiveSol.plan(response("tap \(selected)"), for: input)
+            try await lease.perform(try XCTUnwrap(actions.first), decidedFrom: read)
+            let taps = await phone.taps, raw = await phone.pointActions
+            XCTAssertEqual(taps, [screen.elements[selected - 1]])
+            XCTAssertEqual(raw, 0)
+        }
+    }
+
+    func testDuplicateTilesAndMissingVisualEvidenceAreRejected() throws {
+        let (base, buffer) = try icons(["bolt", "bell"])
+        let frames = LiveFrames()
+        frames.store(buffer)
+        var view = base
+        LiveIcons.attach(to: &view, image: frames.referenceImage(since: .distantPast))
+        let target = try XCTUnwrap(view.element(2))
+        XCTAssertTrue(LiveIcons.unchanged(target, from: view, to: view))
+        XCTAssertFalse(LiveIcons.unchanged(target, from: view, to: base))
+        var duplicate = view
+        duplicate.iconTiles[1] = view.iconTiles[2]
+        XCTAssertFalse(LiveIcons.unchanged(target, from: view, to: duplicate))
+        XCTAssertFalse(LiveIcons.unchanged(target, from: duplicate, to: view))
+    }
+
+    func testChangedSymbolAtSameBoundsIsNeverTapped() async throws {
+        let (screen, before) = try icons(["house", "bell"])
+        let (_, after) = try icons(["house", "trash"])
+        let frames = LiveFrames()
+        frames.store(before)
+        let phone = NamedPhone(screen)
+        let lease = LivePhone(phone, frames: frames, instruction: "Tap the bell")
+        let read = try await lease.observe(includeImage: true)
+        frames.store(after)
+        do { try await lease.perform(.tap(element: 2), decidedFrom: read); XCTFail("Changed icon") }
+        catch is LivePhone.ChangedScreen {}
+        let taps = await phone.taps
+        XCTAssertTrue(taps.isEmpty)
+    }
+
+    func testIconsRequireMatchingGeometryAndNonSecureScreen() throws {
+        let (base, frame) = try icons(["bell", "house"])
+        let frames = LiveFrames()
+        frames.store(frame)
+        for kind in ["wrong geometry", "keyboard", "secure", "missing frame"] {
+            var screen = base
+            if kind == "wrong geometry" { screen.width = 466 }
+            if kind == "keyboard" { screen.keyboardVisible = true }
+            if kind == "secure" { screen.elements[0].kind = "SecureTextField" }
+            if kind == "missing frame" { frames.pause() }
+            LiveIcons.attach(to: &screen, image: frames.referenceImage(since: .distantPast))
+            XCTAssertTrue(screen.iconTiles.isEmpty, kind)
+        }
     }
 }

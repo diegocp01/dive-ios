@@ -55,6 +55,8 @@ public struct ScreenElement: Sendable, Equatable, Codable {
 public struct Observation: Sendable, Equatable {
     /// A JPEG of the whole screen at one pixel per point, or nil when no image was requested.
     public var jpeg: Data?
+    /// Live only. Temporary visual evidence keyed by the control number on this observation.
+    public var iconTiles: [Int: Data] = [:]
     /// Screen size in points. Tap coordinates use this space.
     public var width: Double
     public var height: Double

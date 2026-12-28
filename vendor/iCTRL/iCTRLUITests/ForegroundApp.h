@@ -9,9 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// Returns nil if it cannot be determined.
 @interface ForegroundApp : NSObject
 
-// Dive navigation. Only rebind native controls from a fresh bounded snapshot.
+// Dive navigation. Ask XCTest for the native hit point in a fresh snapshot.
 + (nullable NSArray<NSDictionary *> *)navigationNodesForBundleID:(NSString *)bundleID NS_SWIFT_NAME(navigationNodes(_:));
-+ (nullable id)navigationElementInQuery:(id)query snapshot:(id)snapshot NS_SWIFT_NAME(navigationElement(_:snapshot:));
++ (nullable NSDictionary *)navigationHit:(id)snapshot application:(id)app scrolling:(BOOL)scrolling
+    NS_SWIFT_NAME(navigationHit(_:application:scrolling:));
 
 + (nullable NSString *)currentBundleID;
 /// pid of the app in front (SpringBoard at the home screen), from the

@@ -813,7 +813,9 @@ static id ICTRLDeepestLabelledNode(id snapshot, NSUInteger depth) {
             NSUInteger type = [[node valueForKey:@"elementType"] unsignedIntegerValue];
             BOOL isList = type == XCUIElementTypeTable || type == XCUIElementTypeCollectionView ||
                           type == XCUIElementTypeScrollView || type == XCUIElementTypeWebView;
-            NSArray *path = isList ? [ancestors arrayByAddingObject:@(visited)] : ancestors;
+            BOOL isButton = type == XCUIElementTypeButton || type == XCUIElementTypeTab ||
+                            type == XCUIElementTypeToolbarButton;
+            NSArray *path = (isList || isButton) ? [ancestors arrayByAddingObject:@(visited)] : ancestors;
             for (id child in [node valueForKey:@"children"]) {
                 [stack addObject:@[child, path]];
             }
@@ -835,13 +837,26 @@ static id ICTRLDeepestLabelledNode(id snapshot, NSUInteger depth) {
     } @catch (__unused NSException *exception) { return nil; }
 }
 
-+ (nullable id)navigationElementInQuery:(id)query snapshot:(id)snapshot {
+/// Resolving an XCUIElement again can fetch the whole feed, even when
+/// bound to an AX object. Ask XCTest to hit-test the bounded snapshot itself.
+/// Unknown selectors, missing attributes and inaccessible controls fail closed.
++ (nullable NSDictionary *)navigationHit:(id)snapshot application:(id)app scrolling:(BOOL)scrolling {
     @try {
-        SEL bind = NSSelectorFromString(@"_elementMatchingAccessibilityElementOfSnapshot:");
-        if (![query respondsToSelector:bind] || ![snapshot valueForKey:@"accessibilityElement"]) return nil;
-        id (*fn)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
-        id element = fn(query, bind, snapshot);
-        return [element isKindOfClass:[XCUIElement class]] ? element : nil;
+        SEL hit = NSSelectorFromString(scrolling ? @"hitPointForScrolling:" : @"hitPoint:");
+        SEL display = NSSelectorFromString(@"_resolvedDisplayIDForSnapshot:");
+        if (![snapshot respondsToSelector:hit] || ![app respondsToSelector:display]) return @{@"failure":@"unsupported"};
+        if (![[snapshot valueForKey:@"enabled"] boolValue]) return @{@"failure":@"disabled"};
+        NSError *error = nil;
+        id (*locate)(id, SEL, NSError **) = (id (*)(id, SEL, NSError **))objc_msgSend;
+        id result = locate(snapshot, hit, &error);
+        if (error || !result) return @{@"failure":@"no hit"};
+        if (![[result valueForKey:@"hittable"] boolValue]) return @{@"failure":@"covered"};
+        NSValue *point = [result valueForKey:@"hitPoint"];
+        if (![point isKindOfClass:[NSValue class]] || strcmp(point.objCType, @encode(CGPoint))) return nil;
+        uint32_t (*resolve)(id, SEL, id) = (uint32_t (*)(id, SEL, id))objc_msgSend;
+        NSInteger orientation = [[app valueForKey:@"interfaceOrientation"] integerValue];
+        if (orientation < 1 || orientation > 4) return @{@"failure":@"orientation"};
+        return @{@"point":point, @"display":@(resolve(app, display, snapshot)), @"orientation":@(orientation)};
     } @catch (__unused NSException *exception) { return nil; }
 }
 

@@ -21,6 +21,22 @@ enum NavigationTarget {
         return leaves.count == 1 ? leaves[0].index : nil
     }
 
+    /// Accept only XCTest's own hit point. Never use a guessed center.
+    static func path(hit: CGPoint, frame: CGRect, window: CGRect, up: Bool?) -> (CGPoint, CGPoint)? {
+        let visible = frame.intersection(window)
+        guard hit.x.isFinite, hit.y.isFinite, !visible.isNull,
+              visible.insetBy(dx: 1, dy: 1).contains(hit) else { return nil }
+        guard let up else { return (hit, hit) }
+        guard primaryList(frame, in: window) else { return nil }
+        let margin = min(48, visible.height * 0.1)
+        let space = up ? hit.y - visible.minY : visible.maxY - hit.y
+        let travel = min(space - margin, visible.height * 0.4)
+        guard travel >= 48 else { return nil }
+        let end = CGPoint(x: hit.x, y: hit.y + (up ? -travel : travel))
+        guard visible.contains(end) else { return nil }
+        return (hit, end)
+    }
+
     static func compact(_ frame: CGRect) -> Bool {
         frame.minX.isFinite && frame.minY.isFinite && frame.minX >= 0 && frame.minY >= 0 &&
             (18...140).contains(frame.size.width) && (18...100).contains(frame.size.height)

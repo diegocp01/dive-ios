@@ -121,6 +121,18 @@ enum LiveLaunch {
         switch status.label {
         case "Model Error": reason = "Planning failed"
         case "Phone Error" where status.detail.hasPrefix("Screen changed"): reason = "Screen changed"
+        case "Phone Error" where status.detail.hasSuffix("Window not ready."):
+            reason = "Window not ready"
+        case "Phone Error" where status.detail.hasSuffix("Incomplete navigation snapshot."):
+            reason = "Incomplete screen layout"
+        case "Phone Error" where status.detail.hasSuffix("No unique scrolling area. No scroll sent."):
+            reason = "No single list · No scroll sent"
+        case "Phone Error" where status.detail.hasSuffix("Window changed. No scroll sent."):
+            reason = "Window changed · No scroll sent"
+        case "Phone Error" where status.detail.hasSuffix("List changed or covered. No scroll sent."):
+            reason = "List unreachable · No scroll sent"
+        case "Phone Error" where status.detail.hasSuffix("Navigation lookup expired. No tap sent."):
+            reason = "Control lookup timed out · No tap sent"
         case "Phone Error" where status.detail.hasSuffix("No unique matching control. No tap sent."):
             reason = "No unique control · No tap sent"
         case "Phone Error" where status.detail.hasSuffix("Control not hittable. No tap sent."):
@@ -384,13 +396,17 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
 
     private func readNamed(_ revision: Int, instruction: String? = nil) async throws -> Observation {
         guard let native = phone as? any LiveNamedTapping else { throw ChangedScreen() }
+        let command = instruction ?? controlInstruction
         var screen: Observation
         if let runner = phone as? RunnerClient {
-            screen = try await runner.observeLiveControls(includeImage: false, namedOnly: true)
+            if AgentLoop.isLocalPage(command) || LiveControlModel.command(command) != nil {
+                screen = try await runner.navigationWindow()
+            } else {
+                screen = try await runner.observeLiveControls(includeImage: false, namedOnly: true)
+            }
         } else {
             screen = try await native.observeNamedControls()
         }
-        let command = instruction ?? controlInstruction
         if !AgentLoop.isLocalPage(command), LiveControlModel.selection(for: .init(instruction: command, observation: screen)) == nil {
             let since = max(lock.withLock { launchedAt }, screen.capturedAt.addingTimeInterval(-4))
             LiveIcons.attach(to: &screen, image: frames.referenceImage(since: since))

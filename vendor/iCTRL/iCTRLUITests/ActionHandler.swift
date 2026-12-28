@@ -437,6 +437,9 @@ class ActionHandler {
             }
             if let err = systemAlertBlocks() { return (nil, err) }
         }
+        if method == "page_source", params?["native_window"]?.boolValue == true {
+            return navigationSource()
+        }
         if method == "page_native" { return pageNative(params) }
         if method == "tap_named_control" { return tapNamedControl(params) }
         if method == "tap_points" { return tapPoints(params) }
@@ -1823,6 +1826,40 @@ class ActionHandler {
         ], nil)
     }
 
+    /// A single tree for the foreground app, without SpringBoard clipping,
+    /// full-query retries, OCR, frame capture or a second window lookup.
+    private func navigationSource() -> ([String: JSONValue]?, JSONRPCError?) {
+        guard !LockStateMonitor.shared().isLocked, let bid = resolveForegroundBundleId(),
+              bid != "com.apple.springboard", !bid.isEmpty else {
+            return (nil, .serverError("Foreground unavailable."))
+        }
+        if let err = systemAlertBlocks() { return (nil, err) }
+        var count = 0
+        var truncated: ObjCBool = false
+        let started = ProcessInfo.processInfo.systemUptime
+        var tree = ForegroundApp.boundedSnapshot(forBundleID: bid, maxDepth: 30, maxChildren: 32)
+        // A cold app can be frontmost before its accessibility tree exists.
+        // Retry only a missing read, never a partial tree or a gesture.
+        if tree == nil, ProcessInfo.processInfo.systemUptime - started < 1 {
+            usleep(180_000)
+            guard !LockStateMonitor.shared().isLocked, resolveForegroundBundleId() == bid,
+                  systemAlertBlocks() == nil else { return (nil, .serverError("Foreground changed.")) }
+            tree = ForegroundApp.boundedSnapshot(forBundleID: bid, maxDepth: 30, maxChildren: 32)
+        }
+        guard let root = tree else { return (nil, .serverError("Window not ready.")) }
+        guard let body = ForegroundApp.renderBoundedSnapshot(root, maxDepth: 30, maxElements: 4000,
+                                                            nodesWritten: &count, truncated: &truncated),
+              !truncated.boolValue, count > 0 else {
+            return (nil, .serverError("Incomplete navigation snapshot."))
+        }
+        let keyboard = keyboardState(body: body, probeJustLaunched: true)
+        guard resolveForegroundBundleId() == bid, !LockStateMonitor.shared().isLocked else {
+            return (nil, .serverError("Foreground changed."))
+        }
+        return (["source": .string(body), "bundle_id": .string(bid),
+                 "keyboard": keyboard, "native_window": .bool(true)], nil)
+    }
+
     private struct NativeNode {
         let index: Int
         let ancestors: [Int]
@@ -1832,9 +1869,42 @@ class ActionHandler {
         let label: String
         let identifier: String
 
-        func element(in app: XCUIApplication) -> XCUIElement? {
-            ForegroundApp.navigationElement(app.descendants(matching: type), snapshot: snapshot) as? XCUIElement
+        func sameControl(as other: NativeNode) -> Bool {
+            type == other.type && frame == other.frame && label == other.label && identifier == other.identifier
         }
+    }
+
+    /// The hit, display and orientation all come from XCTest. Neither the
+    /// planner nor the app supplies touch coordinates. No retry after synthesis.
+    private func navigationEvent(_ node: NativeNode, app: XCUIApplication, window: CGRect,
+                                 up: Bool? = nil) -> XCSynthesizedEventRecord? {
+        guard let hit = ForegroundApp.navigationHit(node.snapshot, application: app, scrolling: up != nil) else {
+            iCTRLUITests.logBuffer.append("Dive navigation: hit unavailable")
+            return nil
+        }
+        if let failure = hit["failure"] as? String {
+            iCTRLUITests.logBuffer.append("Dive navigation: hit " + failure)
+            return nil
+        }
+        guard let point = (hit["point"] as? NSValue)?.cgPointValue,
+              let display = hit["display"] as? UInt, let orientation = hit["orientation"] as? Int,
+              let (start, end) = NavigationTarget.path(hit: point, frame: node.frame, window: window, up: up)
+        else {
+            iCTRLUITests.logBuffer.append("Dive navigation: hit outside")
+            return nil
+        }
+        guard XCSynthesizedEventRecord.instancesRespond(to: NSSelectorFromString("initWithName:displayID:interfaceOrientation:")) else { return nil }
+        let record = XCSynthesizedEventRecord(name: "Dive navigation", displayID: display,
+                                              interfaceOrientation: orientation)
+        let path = XCPointerEventPath(forTouchAt: start, offset: 0)
+        path.pressDown(atOffset: 0)
+        if up != nil {
+            path.move(to: end, atOffset: 0.28)
+            path.move(to: end, atOffset: 0.36)
+        }
+        path.liftUp(atOffset: up == nil ? 0.05 : 0.39)
+        record.add(path)
+        return record
     }
 
     private func navigationNodes(_ bid: String) -> [NativeNode]? {
@@ -1871,31 +1941,29 @@ class ActionHandler {
         var reason = "Window changed. No scroll sent."
         let raised = ObjCException.catching {
             let target = XCUIApplication(bundleIdentifier: bid)
+            func listInWindow(_ nodes: [NativeNode]) -> NativeNode? {
+                guard nodes.contains(where: { $0.type == .window && $0.frame == bounds }) else { return nil }
+                let lists = nodes.filter {
+                    [.table, .collectionView, .scrollView, .webView].contains($0.type) &&
+                        NavigationTarget.primaryList($0.frame, in: bounds)
+                }
+                guard let index = NavigationTarget.singleList(lists.map { ($0.index, $0.ancestors) }) else { return nil }
+                return lists.first { $0.index == index }
+            }
             guard let nodes = self.navigationNodes(bid),
                   nodes.contains(where: { $0.type == .window && $0.frame == bounds }) else { return }
             reason = "No unique scrolling area. No scroll sent."
-            let lists = nodes.filter {
-                [.table, .collectionView, .scrollView, .webView].contains($0.type) &&
-                    NavigationTarget.primaryList($0.frame, in: bounds)
-            }
-            guard let index = NavigationTarget.singleList(lists.map { ($0.index, $0.ancestors) }),
-                  let original = lists.first(where: { $0.index == index }) else { return }
-            let list: XCUIElement
-            if let bound = original.element(in: target) {
-                list = bound
-            } else {
-                let query = target.descendants(matching: original.type)
-                guard query.count == 1 else { return }
-                list = query.firstMatch
-            }
+            guard let original = listInWindow(nodes) else { return }
+            iCTRLUITests.logBuffer.append("Dive navigation: checking list")
             reason = "List changed or covered. No scroll sent."
-            guard let fresh = ForegroundApp.safeSnapshot(ofElement: list) as? XCUIElementSnapshot,
-                  fresh.identifier == original.identifier, fresh.frame == original.frame,
-                  fresh.isEnabled, list.safeIsHittable, target.state == .runningForeground,
+            guard let current = self.navigationNodes(bid), let fresh = listInWindow(current),
+                  fresh.sameControl(as: original),
+                  let event = self.navigationEvent(fresh, app: target, window: bounds, up: direction == "up"),
                   self.systemAlertBlocks() == nil, self.resolveForegroundBundleId() == bid,
-                  !LockStateMonitor.shared().isLocked else { return }
-            guard ProcessInfo.processInfo.systemUptime < deadline else { return }
-            if direction == "up" { list.swipeUp() } else { list.swipeDown() }
+                  !LockStateMonitor.shared().isLocked, ProcessInfo.processInfo.systemUptime < deadline else { return }
+            iCTRLUITests.logBuffer.append("Dive navigation: issuing native swipe")
+            reason = "Scroll unconfirmed."
+            do { try event.synthesize() } catch { return }
             sent = true
         }
         if raised != nil { return (nil, .serverError("Scroll unconfirmed.")) }
@@ -1946,93 +2014,65 @@ class ActionHandler {
         var reason = "No unique matching control. No tap sent."
         let raised = ObjCException.catching {
             let target = XCUIApplication(bundleIdentifier: bid)
-            // A missing AX attribute can be nil in predicates but read as
-            // an empty string through XCTest. Check both properties below.
-            let predicate: NSPredicate
-            if named != nil && id.isEmpty {
-                predicate = NSPredicate(format: "label == %@", label)
-            } else if icon != nil && !id.isEmpty {
-                predicate = NSPredicate(format: "identifier == %@", id)
-            } else {
-                predicate = NSPredicate(format: "label == %@ AND identifier == %@", label, id)
-            }
-            let matches = target.descendants(matching: type).matching(predicate)
-            let control: XCUIElement
+            let recipient: XCUIElement?
+            let event: XCSynthesizedEventRecord?
             if expected != nil {
-                guard let nodes = self.navigationNodes(bid) else { return }
-                let exact = nodes.filter {
-                    $0.type == type && $0.label == label && $0.identifier == id &&
-                        (icon == nil || sameFrame($0.frame))
+                iCTRLUITests.logBuffer.append("Dive navigation: reading controls")
+                // Keep the parent-child relationship from the same bounded
+                // tree. Asking a wrapper for its descendants again can walk
+                // every row of the feed even when the wrapper is a fixed tab.
+                func resolve(_ nodes: [NativeNode]) -> NativeNode? {
+                    let exact = nodes.filter {
+                        $0.type == type && $0.label == label && $0.identifier == id &&
+                            (icon == nil || sameFrame($0.frame))
+                    }
+                    guard exact.count == 1, let selected = exact.first, sameFrame(selected.frame) else { return nil }
+                    let children = nodes.filter { $0.type == .button && $0.ancestors.contains(selected.index) }
+                    if named != nil, children.count == 1, let child = children.first, child.label.isEmpty,
+                       NavigationTarget.matchesIcon(in: selected.frame, label: label, child: child.frame,
+                                                    identifier: child.identifier),
+                       nodes.filter({ $0.type == .button && $0.identifier == child.identifier }).count == 1 {
+                        return child
+                    }
+                    return selected
                 }
-                guard exact.count == 1, let selected = exact.first, sameFrame(selected.frame) else { return }
-                // Binding preserves the exact native object. On older XCTest
-                // builds use the original strict query before any dispatch.
-                if let bound = selected.element(in: target) {
-                    control = bound
-                } else if icon != nil {
-                    guard matches.count <= 32 else { return }
-                    let candidates = matches.allElementsBoundByIndex.filter { sameFrame($0.frame) }
-                    guard candidates.count == 1, let only = candidates.first else { return }
-                    control = only
-                } else {
-                    guard matches.count == 1 else { return }
-                    control = matches.firstMatch
-                }
+                guard let nodes = self.navigationNodes(bid), let original = resolve(nodes) else { return }
+                reason = "Control not hittable. No tap sent."
+                iCTRLUITests.logBuffer.append("Dive navigation: checking identity")
+                guard let current = self.navigationNodes(bid), let verified = resolve(current),
+                      verified.sameControl(as: original),
+                      let window = current.first(where: { $0.type == .window && $0.frame.contains(verified.frame) }),
+                      nodes.contains(where: { $0.type == .window && $0.frame == window.frame }),
+                      let native = self.navigationEvent(verified, app: target, window: window.frame) else { return }
+                event = native
+                recipient = nil
             } else {
+                event = nil
+                let predicate = NSPredicate(format: "label == %@ AND identifier == %@", label, id)
+                let matches = target.descendants(matching: type).matching(predicate)
                 guard matches.count == 1 else { return }
-                control = matches.firstMatch
-            }
-            // Resolve each group of attributes from one native snapshot.
-            // Repeated live reads can each walk the entire feed.
-            func snapshot(_ element: XCUIElement) -> XCUIElementSnapshot? {
-                ForegroundApp.safeSnapshot(ofElement: element) as? XCUIElementSnapshot
-            }
-            func parentSnapshot() -> XCUIElementSnapshot? {
-                guard let snap = snapshot(control), snap.label == label, snap.identifier == id,
-                      sameFrame(snap.frame), snap.isEnabled else { return nil }
-                return snap
-            }
-            reason = "Control not hittable. No tap sent."
-            let recipient: XCUIElement
-            var nested: XCUIElementSnapshot?
-            if control.safeIsHittable {
-                recipient = control
-            } else {
-                // Resolve the native child before any tap. Require a single
-                // nested button with an equivalent identity, never a sibling
-                // or a coordinate derived from the parent.
-                guard named != nil, let parent = parentSnapshot() else { return }
-                let children = control.descendants(matching: .button)
-                guard children.count == 1 else { return }
-                let child = children.firstMatch
-                guard let snap = snapshot(child), snap.label.isEmpty, snap.isEnabled,
-                      NavigationTarget.matchesIcon(in: parent.frame, label: label,
-                                                   child: snap.frame, identifier: snap.identifier),
-                      child.safeIsHittable else { return }
-                nested = snap
-                recipient = child
+                recipient = matches.firstMatch
+                reason = "Control not hittable. No tap sent."
+                guard recipient?.safeIsHittable == true else { return }
             }
             reason = "Foreground or control changed. No tap sent."
-            guard target.state == .runningForeground, self.systemAlertBlocks() == nil,
-                  self.resolveForegroundBundleId() == bid, !LockStateMonitor.shared().isLocked else { return }
-            if expected != nil {
-                guard let parent = parentSnapshot() else { return }
-                if let nested {
-                    guard let child = snapshot(recipient), child.label.isEmpty, child.isEnabled,
-                          child.identifier == nested.identifier, child.frame == nested.frame,
-                          NavigationTarget.matchesIcon(in: parent.frame, label: label,
-                                                       child: child.frame, identifier: child.identifier),
-                          recipient.safeIsHittable else { return }
-                }
-            }
             guard ProcessInfo.processInfo.systemUptime < deadline,
+                  target.state == .runningForeground, self.systemAlertBlocks() == nil,
                   self.resolveForegroundBundleId() == bid, !LockStateMonitor.shared().isLocked,
                   ProcessInfo.processInfo.systemUptime < deadline else { return }
-            recipient.tap()
+            iCTRLUITests.logBuffer.append("Dive navigation: issuing native tap")
+            reason = "Named tap unconfirmed."
+            if let event {
+                do { try event.synthesize() } catch { return }
+            } else if let recipient { recipient.tap() }
+            else { return }
             dispatched = true
         }
         if raised != nil { return (nil, .serverError("Named tap unconfirmed.")) }
-        guard dispatched else { return (nil, .serverError(reason)) }
+        guard dispatched else {
+            if reason.hasSuffix("No tap sent."), ProcessInfo.processInfo.systemUptime >= deadline { reason = "Navigation lookup expired. No tap sent." }
+            return (nil, .serverError(reason))
+        }
         return (["tapped": .bool(true)], nil)
     }
 

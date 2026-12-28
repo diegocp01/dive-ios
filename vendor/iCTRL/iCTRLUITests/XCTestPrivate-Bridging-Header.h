@@ -1,3 +1,4 @@
+// Modified for Dive. See vendor/VENDORED.md.
 #ifndef XCTestPrivate_Bridging_Header_h
 #define XCTestPrivate_Bridging_Header_h
 
@@ -22,6 +23,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface XCSynthesizedEventRecord : NSObject
 - (instancetype)initWithName:(NSString *)name;
+// Dive addition. Use the foreground app's native XCTest display and orientation.
+- (instancetype)initWithName:(NSString *)name displayID:(NSUInteger)displayID
+       interfaceOrientation:(NSInteger)orientation;
 - (void)addPointerEventPath:(XCPointerEventPath *)eventPath;
 - (BOOL)synthesizeWithError:(NSError * _Nullable * _Nullable)error;
 @end

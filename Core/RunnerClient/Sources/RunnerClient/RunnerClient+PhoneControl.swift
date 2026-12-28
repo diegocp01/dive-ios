@@ -27,6 +27,39 @@ extension RunnerClient: PhoneControl {
         try await readScreen(includeImage: includeImage, namedOnly: namedOnly, icons: true)
     }
 
+    /// For local navigation only. The helper returns the app root and its
+    /// windows together. Clip controls on device before any selection.
+    public func navigationWindow() async throws -> Observation {
+        let start = Date()
+        let tree = try await call("page_source", ["native_window": true, "visible_only": true])
+        guard tree["native_window"]?.boolValue == true else {
+            // An older helper may ignore the extra flag.
+            return try await observeLiveControls(includeImage: false, namedOnly: true)
+        }
+        guard let source = tree["source"]?.stringValue,
+              let bundle = tree["bundle_id"]?.stringValue, !bundle.isEmpty,
+              bundle != "com.apple.springboard",
+              let keyboard = tree["keyboard"]?["visible"]?.boolValue else {
+            throw RunnerError.invalidResponse("Incomplete navigation snapshot.")
+        }
+        let nodes = PageSource.parse(source)
+        guard let root = nodes.first, root.kind == "Application", root.frame.x == 0, root.frame.y == 0,
+              root.frame.width > 0, root.frame.height > 0 else { throw RunnerError.displayMismatch }
+        let window = ElementList.rotatedWindow(in: nodes) ?? root.frame
+        let windows = nodes.filter { $0.kind == "Window" && $0.depth == root.depth + 1 }
+        guard windows.contains(where: { $0.frame == window }),
+              !windows.contains(where: { $0.frame.width == window.height && $0.frame.height == window.width &&
+                                          $0.frame != window }) else { throw RunnerError.displayMismatch }
+        let visible = nodes.filter { $0.frame.intersection(window) != nil }
+        guard !visible.contains(where: { $0.kind == "SecureTextField" || $0.kind == "Alert" }) else {
+            throw RunnerError.invalidResponse("Complete the prompt by hand.")
+        }
+        let elements = ElementList.elements(from: nodes, screen: window, inferKeys: false, icons: true)
+        return Observation(jpeg: nil, width: window.width, height: window.height, elements: elements,
+                           appBundleID: bundle, keyboardVisible: keyboard || visible.contains { $0.kind == "Keyboard" },
+                           capturedAt: start)
+    }
+
     private func readScreen(includeImage: Bool, namedOnly: Bool, icons: Bool = false) async throws -> Observation {
         let sentAt = Date()
         async let page = call("page_source", ["visible_only": true])

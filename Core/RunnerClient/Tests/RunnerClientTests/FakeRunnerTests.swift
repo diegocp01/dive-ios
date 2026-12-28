@@ -498,3 +498,46 @@ extension FakeRunnerTests {
         }
     }
 }
+
+extension FakeRunnerTests {
+    func testNavigationWindowUsesOneClippedTreeWithoutImages() async throws {
+        for rotated in [true, false] {
+            let outer = rotated ? "400, 800" : "800, 400"
+            let source = """
+            Application, {{0, 0}, {\(outer)}}
+              Window, {{0, 0}, {800, 400}}
+                Button, label: 'Library', {{710, 320}, {54, 44}}
+                Button, label: 'Outside', {{930, 320}, {54, 44}}
+            """
+            let runner = try await FakeRunner { _ in
+                .result(["native_window": true, "source": .string(source), "bundle_id": "test.app",
+                         "keyboard": ["visible": false]])
+            }
+            defer { runner.stop() }
+            let screen = try await runner.client().navigationWindow()
+            XCTAssertEqual(screen.width, 800)
+            XCTAssertEqual(screen.height, 400)
+            XCTAssertEqual(screen.elements.map(\.label), ["Library"])
+            XCTAssertNil(screen.jpeg)
+            XCTAssertEqual(runner.calls, [.init("page_source", ["native_window": true, "visible_only": true])])
+        }
+    }
+
+    func testNavigationWindowRefusesOverlappingOrientationsAndSecureFields() async throws {
+        for extra in ["  Window, {{0, 0}, {400, 800}}", "    SecureTextField, {{490, 50}, {60, 45}}"] {
+            let source = "Application, {{0, 0}, {400, 800}}\n  Window, {{0, 0}, {800, 400}}\n" + extra
+            let runner = try await FakeRunner { _ in
+                .result(["native_window": true, "source": .string(source), "bundle_id": "test.app",
+                         "keyboard": ["visible": false]])
+            }
+            defer { runner.stop() }
+            do {
+                _ = try await runner.client().navigationWindow()
+                XCTFail("Unexpected window")
+            } catch let error as RunnerError {
+                guard case .invalidResponse = error else { throw error }
+            }
+            XCTAssertEqual(runner.calls.count, 1)
+        }
+    }
+}

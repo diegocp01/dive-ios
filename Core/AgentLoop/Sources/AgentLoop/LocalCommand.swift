@@ -25,9 +25,9 @@ enum LocalCommand: Equatable {
             self = .stop
         case "home", "go home":
             self = .home
-        case "scroll down":
+        case "scroll down", "can you scroll down", "could you scroll down", "would you scroll down":
             self = .scrollDown
-        case "scroll up":
+        case "scroll up", "can you scroll up", "could you scroll up", "would you scroll up":
             self = .scrollUp
         default:
             return nil

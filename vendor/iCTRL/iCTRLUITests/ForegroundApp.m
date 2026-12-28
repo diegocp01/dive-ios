@@ -1,3 +1,4 @@
+// Modified for Dive. See vendor/VENDORED.md.
 #include <signal.h>
 #include <errno.h>
 #import "ForegroundApp.h"
@@ -792,6 +793,56 @@ static id ICTRLDeepestLabelledNode(id snapshot, NSUInteger depth) {
     } @catch (__unused NSException *e) {
         return nil;
     }
+}
+
+/// Keep the native accessibility object from a bounded walk. Rebuilding a
+/// label query walks every recycled row, even for a fixed navigation button.
++ (nullable NSArray<NSDictionary *> *)navigationNodesForBundleID:(NSString *)bundleID {
+    @try {
+        id root = [self boundedSnapshotForBundleID:bundleID maxDepth:30 maxChildren:32];
+        if (!root) return nil;
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:@[root, @[]]];
+        NSMutableArray *out = [NSMutableArray array];
+        NSInteger visited = 0;
+        while (stack.count) {
+            if (++visited > 4000) return nil;
+            NSArray *entry = stack.lastObject;
+            [stack removeLastObject];
+            id node = entry[0];
+            NSArray *ancestors = entry[1];
+            NSUInteger type = [[node valueForKey:@"elementType"] unsignedIntegerValue];
+            BOOL isList = type == XCUIElementTypeTable || type == XCUIElementTypeCollectionView ||
+                          type == XCUIElementTypeScrollView || type == XCUIElementTypeWebView;
+            NSArray *path = isList ? [ancestors arrayByAddingObject:@(visited)] : ancestors;
+            for (id child in [node valueForKey:@"children"]) {
+                [stack addObject:@[child, path]];
+            }
+            switch (type) {
+                case XCUIElementTypeWindow: case XCUIElementTypeAlert: case XCUIElementTypeKeyboard:
+                case XCUIElementTypeSecureTextField: case XCUIElementTypeTable: case XCUIElementTypeCollectionView:
+                case XCUIElementTypeScrollView: case XCUIElementTypeWebView: case XCUIElementTypeButton:
+                case XCUIElementTypeTab: case XCUIElementTypeToolbarButton: break;
+                default: continue;
+            }
+            NSValue *frame = [node valueForKey:@"frame"];
+            if (!frame) return nil;
+            [out addObject:@{@"node":node, @"type":@(type), @"frame":frame,
+                             @"index":@(visited), @"ancestors":ancestors,
+                             @"label":[node valueForKey:@"label"] ?: @"",
+                             @"identifier":[node valueForKey:@"identifier"] ?: @""}];
+        }
+        return out;
+    } @catch (__unused NSException *exception) { return nil; }
+}
+
++ (nullable id)navigationElementInQuery:(id)query snapshot:(id)snapshot {
+    @try {
+        SEL bind = NSSelectorFromString(@"_elementMatchingAccessibilityElementOfSnapshot:");
+        if (![query respondsToSelector:bind] || ![snapshot valueForKey:@"accessibilityElement"]) return nil;
+        id (*fn)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+        id element = fn(query, bind, snapshot);
+        return [element isKindOfClass:[XCUIElement class]] ? element : nil;
+    } @catch (__unused NSException *exception) { return nil; }
 }
 
 /// Human-readable element type name. Values are XCUIElementType's REAL raw

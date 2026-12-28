@@ -49,3 +49,14 @@ enum LocalCommand: Equatable {
         return words.joined(separator: " ")
     }
 }
+
+extension AgentLoop {
+    /// Let Live prepare the same kind of observation the local command will
+    /// consume. Compound requests still go through ordinary visual planning.
+    public static func isLocalPage(_ text: String) -> Bool {
+        switch LocalCommand(utterance: text) {
+        case .scrollDown, .scrollUp: true
+        default: false
+        }
+    }
+}

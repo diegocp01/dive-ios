@@ -36,6 +36,22 @@ inside its native hierarchy with a matching name and centered bounds.
 The runner rechecks identity, foreground, alerts and lock state. It reports
 withheld taps separately from uncertain dispatch.
 
+## Native navigation and `page_native`
+
+Dive extends ForegroundApp.h/m to collect native snapshots with a bounded
+accessibility query. ActionHandler.swift uses these snapshots for compact
+named and icon controls and for vertical scrolling. If XCTest cannot bind
+a snapshot directly, the runner checks a typed query before acting. A
+five-second lookup deadline guards against delayed dispatch. A gesture
+already in progress can take longer to acknowledge.
+
+The new `page_native` method checks the foreground app and window and
+swipes one dominant visible native list. A parent pager is skipped when
+a single nested list qualifies. Separate candidates block the gesture.
+RPCMethod.swift, JSONRPCServer.swift and iCTRLUITests.swift register the
+method as a UI change on the main thread. Native taps and pages use the
+extended RPC timeout. Neither operation retries an uncertain dispatch.
+
 ## `tap_points`
 
 A new RPC method, `tap_points {points: [[x, y], …], gap?}`, taps one or more points in order as

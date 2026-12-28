@@ -437,6 +437,7 @@ class ActionHandler {
             }
             if let err = systemAlertBlocks() { return (nil, err) }
         }
+        if method == "page_native" { return pageNative(params) }
         if method == "tap_named_control" { return tapNamedControl(params) }
         if method == "tap_points" { return tapPoints(params) }
         let cmd = ActionCommand(method: method, params: params)
@@ -1145,7 +1146,7 @@ class ActionHandler {
         "launch_app", "list_apps", "lock", "long_press", "open", "open_url",
         "page", "page_down", "page_source", "page_up", "reset", "resolve_app",
         "screenshot", "scroll", "scroll_to", "scroll_to_element", "search_app",
-        "search_apps", "snapshot_bench", "swipe", "tap", "tap_element", "tap_named_control", "tap_points",
+        "search_apps", "snapshot_bench", "swipe", "tap", "tap_element", "tap_named_control", "page_native", "tap_points",
         "screen_text", "ocr", "terminate_app", "type", "ui_tree", "unlock", "view_tree", "wait",
     ]
 
@@ -1822,9 +1823,91 @@ class ActionHandler {
         ], nil)
     }
 
+    private struct NativeNode {
+        let index: Int
+        let ancestors: [Int]
+        let snapshot: Any
+        let type: XCUIElement.ElementType
+        let frame: CGRect
+        let label: String
+        let identifier: String
+
+        func element(in app: XCUIApplication) -> XCUIElement? {
+            ForegroundApp.navigationElement(app.descendants(matching: type), snapshot: snapshot) as? XCUIElement
+        }
+    }
+
+    private func navigationNodes(_ bid: String) -> [NativeNode]? {
+        guard let rows = ForegroundApp.navigationNodes(bid) else { return nil }
+        var nodes = [NativeNode]()
+        for row in rows {
+            guard let index = row["index"] as? Int, let ancestors = row["ancestors"] as? [Int],
+                  let snapshot = row["node"], let raw = row["type"] as? NSNumber,
+                  let type = XCUIElement.ElementType(rawValue: raw.uintValue),
+                  let frame = (row["frame"] as? NSValue)?.cgRectValue,
+                  let label = row["label"] as? String, let id = row["identifier"] as? String else { return nil }
+            if [.keyboard, .alert, .secureTextField].contains(type), !frame.isEmpty { return nil }
+            nodes.append(NativeNode(index: index, ancestors: ancestors, snapshot: snapshot, type: type,
+                                    frame: frame, label: label, identifier: id))
+        }
+        return nodes
+    }
+
+    /// For a Live display mismatch, UIKit's viewport may belong to a different
+    /// display. Resolve the list in the app's window and let XCTest swipe it.
+    /// Never scale a touch from one viewport to another.
+    private func pageNative(_ params: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
+        // Do not initiate a gesture after a slow accessibility query times out.
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        guard let bid = params?["bundle_id"]?.stringValue, !bid.isEmpty, bid != "com.apple.springboard",
+              let direction = params?["direction"]?.stringValue, ["up", "down"].contains(direction),
+              let width = params?["expected_width"]?.doubleValue, width.isFinite, width > 0,
+              let height = params?["expected_height"]?.doubleValue, height.isFinite, height > 0,
+              !LockStateMonitor.shared().isLocked, resolveForegroundBundleId() == bid else {
+            return (nil, .serverError("Foreground unavailable. No scroll sent."))
+        }
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        var sent = false
+        var reason = "Window changed. No scroll sent."
+        let raised = ObjCException.catching {
+            let target = XCUIApplication(bundleIdentifier: bid)
+            guard let nodes = self.navigationNodes(bid),
+                  nodes.contains(where: { $0.type == .window && $0.frame == bounds }) else { return }
+            reason = "No unique scrolling area. No scroll sent."
+            let lists = nodes.filter {
+                [.table, .collectionView, .scrollView, .webView].contains($0.type) &&
+                    NavigationTarget.primaryList($0.frame, in: bounds)
+            }
+            guard let index = NavigationTarget.singleList(lists.map { ($0.index, $0.ancestors) }),
+                  let original = lists.first(where: { $0.index == index }) else { return }
+            let list: XCUIElement
+            if let bound = original.element(in: target) {
+                list = bound
+            } else {
+                let query = target.descendants(matching: original.type)
+                guard query.count == 1 else { return }
+                list = query.firstMatch
+            }
+            reason = "List changed or covered. No scroll sent."
+            guard let fresh = ForegroundApp.safeSnapshot(ofElement: list) as? XCUIElementSnapshot,
+                  fresh.identifier == original.identifier, fresh.frame == original.frame,
+                  fresh.isEnabled, list.safeIsHittable, target.state == .runningForeground,
+                  self.systemAlertBlocks() == nil, self.resolveForegroundBundleId() == bid,
+                  !LockStateMonitor.shared().isLocked else { return }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return }
+            if direction == "up" { list.swipeUp() } else { list.swipeDown() }
+            sent = true
+        }
+        if raised != nil { return (nil, .serverError("Scroll unconfirmed.")) }
+        guard sent else { return (nil, .serverError(reason)) }
+        return (["swiped": .bool(true)], nil)
+    }
+
     /// Dive asks XCTest to resolve the control on its own display. Never
     /// translate a frame between displays or retry an uncertain tap.
     private func tapNamedControl(_ params: [String: JSONValue]?) -> ([String: JSONValue]?, JSONRPCError?) {
+        // Do not initiate a gesture after a slow accessibility query times out.
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
         let allowed: [String: XCUIElement.ElementType] = [
             "Key": .key, "Button": .button, "Cell": .cell, "Link": .link, "Tab": .tab,
             "MenuItem": .menuItem, "MenuButton": .menuButton, "ToolbarButton": .toolbarButton,
@@ -1875,11 +1958,26 @@ class ActionHandler {
             }
             let matches = target.descendants(matching: type).matching(predicate)
             let control: XCUIElement
-            if icon != nil {
-                guard matches.count <= 32 else { return }
-                let candidates = matches.allElementsBoundByIndex.filter { sameFrame($0.frame) }
-                guard candidates.count == 1, let only = candidates.first else { return }
-                control = only
+            if expected != nil {
+                guard let nodes = self.navigationNodes(bid) else { return }
+                let exact = nodes.filter {
+                    $0.type == type && $0.label == label && $0.identifier == id &&
+                        (icon == nil || sameFrame($0.frame))
+                }
+                guard exact.count == 1, let selected = exact.first, sameFrame(selected.frame) else { return }
+                // Binding preserves the exact native object. On older XCTest
+                // builds use the original strict query before any dispatch.
+                if let bound = selected.element(in: target) {
+                    control = bound
+                } else if icon != nil {
+                    guard matches.count <= 32 else { return }
+                    let candidates = matches.allElementsBoundByIndex.filter { sameFrame($0.frame) }
+                    guard candidates.count == 1, let only = candidates.first else { return }
+                    control = only
+                } else {
+                    guard matches.count == 1 else { return }
+                    control = matches.firstMatch
+                }
             } else {
                 guard matches.count == 1 else { return }
                 control = matches.firstMatch
@@ -1927,6 +2025,9 @@ class ActionHandler {
                           recipient.safeIsHittable else { return }
                 }
             }
+            guard ProcessInfo.processInfo.systemUptime < deadline,
+                  self.resolveForegroundBundleId() == bid, !LockStateMonitor.shared().isLocked,
+                  ProcessInfo.processInfo.systemUptime < deadline else { return }
             recipient.tap()
             dispatched = true
         }

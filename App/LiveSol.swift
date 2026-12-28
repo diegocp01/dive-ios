@@ -55,9 +55,11 @@ struct LiveSol: ActionModel {
             }
             instructions += """
 
-            Only named controls are available. Use open with an exact app name,
+            Use native controls only. Use open with an exact app name,
             tap <n> on a unique visible key, button, tab, menu item, link or cell,
-            say or done. No coordinates. Prefer a specific control over a container.
+            say or done. For a vertical list, use swipe up to reveal content below
+            or swipe down to reveal content above, then inspect the new view.
+            No scroll percentages or coordinates. Prefer a specific control over a container.
             """
         }
         if let sheet = LiveIcons.sheet(grounded.observation.iconTiles) {

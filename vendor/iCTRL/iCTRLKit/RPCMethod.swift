@@ -110,6 +110,17 @@ struct RPCMethodRegistry {
             returns: "{message, screen:{coordinate_space, point_width, point_height, scale}}"
         ),
         RPCMethodDef(
+            name: "page_native",
+            description: "Swipe a unique primary list within a verified foreground window using XCTest.",
+            params: [
+                RPCParamDef(name: "bundle_id", type: "string", required: true, description: "Expected app"),
+                RPCParamDef(name: "direction", type: "string", required: true, description: "Finger direction, up or down"),
+                RPCParamDef(name: "expected_width", type: "number", required: true, description: "App window width"),
+                RPCParamDef(name: "expected_height", type: "number", required: true, description: "App window height"),
+            ],
+            returns: "{swiped}"
+        ),
+        RPCMethodDef(
             name: "tap_named_control",
             description: "Dive addition. Tap a unique hittable named control in the foreground app using XCTest.",
             params: [

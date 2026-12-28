@@ -21,7 +21,28 @@ extension LiveNamedTapping {
     func observeNamedControls() async throws -> Observation { try await observe(includeImage: false) }
 }
 
-extension RunnerClient: LiveLockChecking, LiveNamedTapping {
+protocol LiveNativePaging: LiveNamedTapping {
+    func page(_ direction: SwipeDirection, in screen: Observation, nativeOnly: Bool) async throws
+}
+
+extension RunnerClient: LiveLockChecking, LiveNativePaging {
+    func page(_ direction: SwipeDirection, in screen: Observation, nativeOnly: Bool) async throws {
+        guard direction == .up || direction == .down else { throw LivePhone.ChangedScreen() }
+        if !nativeOnly {
+            let size = try await call("device_info")
+            try Task.checkCancellation()
+            if size["point_width"]?.doubleValue == screen.width, size["point_height"]?.doubleValue == screen.height {
+                try await perform(.swipe(direction), decidedFrom: screen)
+                return
+            }
+        }
+        let reply = try await call("page_native", [
+            "bundle_id": .string(screen.appBundleID), "direction": .string(direction.rawValue),
+            "expected_width": .number(screen.width), "expected_height": .number(screen.height)
+        ])
+        guard reply["swiped"]?.boolValue == true else { throw RunnerError.invalidResponse("Scroll unconfirmed.") }
+    }
+
     func tapNamed(_ element: ScreenElement, in bundleID: String) async throws {
         var params: [String: JSONValue] = [
             "bundle_id": .string(bundleID), "element_kind": .string(element.kind),
@@ -106,6 +127,8 @@ enum LiveLaunch {
             reason = "Control unreachable · No tap sent"
         case "Phone Error" where status.detail.hasSuffix("No tap sent."):
             reason = "Control changed · No tap sent"
+        case "Phone Error" where status.detail.hasSuffix("No scroll sent."):
+            reason = "Scrolling area unavailable · No scroll sent"
         case "Phone Error": reason = "Control check or action failed"
         case "Step Limit": reason = "Step limit reached"
         default: reason = "Request stopped"
@@ -231,6 +254,12 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
                     try check()
                     lock.withLock { preparedApp = (name, id) }
                 }
+            } else if phone is any LiveNativePaging, AgentLoop.isLocalPage(instruction) {
+                // Always compare native window bounds with native window bounds.
+                // A visual read can be in the app root's portrait coordinate space.
+                try await checkUnlock()
+                let look = try await readNamed(revision)
+                lock.withLock { preparedLook = (look, revision) }
             } else {
                 let look = try await readScreen(includeImage: true)
                 try check()
@@ -362,7 +391,7 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
             screen = try await native.observeNamedControls()
         }
         let command = instruction ?? controlInstruction
-        if LiveControlModel.selection(for: .init(instruction: command, observation: screen)) == nil {
+        if !AgentLoop.isLocalPage(command), LiveControlModel.selection(for: .init(instruction: command, observation: screen)) == nil {
             let since = max(lock.withLock { launchedAt }, screen.capturedAt.addingTimeInterval(-4))
             LiveIcons.attach(to: &screen, image: frames.referenceImage(since: since))
         }
@@ -388,6 +417,35 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         let mode = lock.withLock { route }
         if frames.layoutChanged(since: old.capturedAt) || (mode == .visual && old.jpeg == nil && old.width > 0) {
             throw LayoutChangedBeforeDispatch()
+        }
+        // A literal local scroll has no observation. Preparation may already
+        // have discovered a display mismatch, or it may not have run at all.
+        if case .swipe(let direction) = action, direction == .up || direction == .down,
+           let pager = phone as? any LiveNativePaging, old.width == 0 || mode == .controls {
+            let prepared = lock.withLock { preparedLook }
+            let basis = old.width == 0 ? prepared?.0 : old
+            if old.width == 0, let prepared, prepared.1 != revision { throw ChangedScreen() }
+            try await checkUnlock()
+            let current = try await readNamed(revision)
+            guard LiveControlModel.canUseControls(on: current), current.width > 0, current.height > 0 else {
+                throw ChangedScreen()
+            }
+            if let basis {
+                guard basis.appBundleID == current.appBundleID, basis.width == current.width,
+                      basis.height == current.height, LiveControlModel.canUseControls(on: basis) else {
+                    throw ChangedScreen()
+                }
+            }
+            try await checkUnlock()
+            guard frames.revision == revision else { throw ChangedScreen() }
+            try lock.withLock {
+                guard !revoked, !dispatchBlocked else { throw CancellationError() }
+                dispatchBlocked = true
+            }
+            markDispatch()
+            try await pager.page(direction, in: current, nativeOnly: mode == .controls)
+            lock.withLock { sent += 1; dispatchBlocked = false; lastApp = current.appBundleID }
+            return
         }
         let icon: Bool
         if case let .tap(index) = action { icon = old.iconTiles[index] != nil }
@@ -416,7 +474,8 @@ final class LivePhone: PhoneControl, @unchecked Sendable {
         var checked: Observation?
         switch action {
         case .home, .wait: break
-        case .swipe where old.width == 0: break // Local paging, no screen target.
+        case .swipe(let direction) where old.width == 0:
+            guard direction == .up || direction == .down else { throw ChangedScreen() }
         default:
             let current = try await observe(includeImage: icon && mode == .visual)
             guard !old.appBundleID.isEmpty, current.appBundleID == old.appBundleID,
